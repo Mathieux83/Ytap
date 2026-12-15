@@ -243,8 +243,7 @@ class _WinKeyReader:
 
         self._ctypes = ctypes
         self._wintypes = wintypes
-        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._kernel32.GetStdHandle.restype = wintypes.HANDLE
+        self._kernel32 = _kernel32()
         self._handle = self._kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
         if self._handle is None or self._handle == wintypes.HANDLE(-1).value:
             raise OSError("no console input handle")
@@ -588,12 +587,79 @@ class _WinPipeTransport:
         self._kernel32.CloseHandle(self._handle)
 
 
-def _open_windows_pipe(ipc_path):
+def _kernel32():
+    """kernel32 with explicit prototypes.
+
+    Without argtypes, ctypes passes Python ints as 32-bit C ints,
+    which truncates 64-bit HANDLEs and makes ReadFile/WriteFile fail
+    silently. Every handle-taking call needs its prototype declared.
+    """
     import ctypes
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    dword_pointer = ctypes.POINTER(wintypes.DWORD)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
     kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        dword_pointer,
+        wintypes.LPVOID,
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
+    kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPCVOID,
+        wintypes.DWORD,
+        dword_pointer,
+        wintypes.LPVOID,
+    ]
+    kernel32.WriteFile.restype = wintypes.BOOL
+    kernel32.SetNamedPipeHandleState.argtypes = [
+        wintypes.HANDLE,
+        dword_pointer,
+        dword_pointer,
+        dword_pointer,
+    ]
+    kernel32.SetNamedPipeHandleState.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, dword_pointer]
+    kernel32.GetConsoleMode.restype = wintypes.BOOL
+    kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetConsoleMode.restype = wintypes.BOOL
+    kernel32.GetNumberOfConsoleInputEvents.argtypes = [
+        wintypes.HANDLE,
+        dword_pointer,
+    ]
+    kernel32.GetNumberOfConsoleInputEvents.restype = wintypes.BOOL
+    kernel32.ReadConsoleInputW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        dword_pointer,
+    ]
+    kernel32.ReadConsoleInputW.restype = wintypes.BOOL
+    return kernel32
+
+
+def _open_windows_pipe(ipc_path):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = _kernel32()
     handle = kernel32.CreateFileW(
         ipc_path,
         0x80000000 | 0x40000000,  # GENERIC_READ | GENERIC_WRITE
