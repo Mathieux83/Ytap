@@ -69,8 +69,9 @@ environment; this takes precedence over the saved key.
 ## Playback controls
 
 Playback is silent and fully terminal-based with both players (mpv is driven
-through its JSON IPC, VLC through its RC interface; on Windows VLC is tried
-first, elsewhere mpv first, each falling back to the other). Ytap shows the
+through its JSON IPC, VLC through its HTTP interface; on Windows VLC is tried
+first, elsewhere mpv first, each falling back to the other). Set
+`YTAP_PLAYER=mpv` or `YTAP_PLAYER=vlc` to force one player. Ytap shows the
 progress bar and handles these keys during playback:
 
 | Key | Action |

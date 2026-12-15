@@ -309,6 +309,24 @@ class UtilsTests(unittest.TestCase):
 
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_path", return_value=None)
+    def test_ytap_player_env_forces_mpv(self):
+        with patch.dict("os.environ", {"YTAP_PLAYER": "mpv"}):
+            with patch("ytap.utils.os.name", "nt"):
+                order = utils._player_order()
+        self.assertEqual([name for name, _get, _play in order], ["mpv"])
+
+    def test_ytap_player_env_forces_vlc(self):
+        with patch.dict("os.environ", {"YTAP_PLAYER": "VLC"}):
+            with patch("ytap.utils.os.name", "posix"):
+                order = utils._player_order()
+        self.assertEqual([name for name, _get, _play in order], ["vlc"])
+
+    def test_ytap_player_env_invalid_value_is_ignored(self):
+        with patch.dict("os.environ", {"YTAP_PLAYER": "foobar"}):
+            with patch("ytap.utils.os.name", "nt"):
+                order = utils._player_order()
+        self.assertEqual([name for name, _get, _play in order], ["vlc", "mpv"])
+
     def test_play_audio_reports_when_no_player_installed(
         self, _mpv_path, _vlc_path
     ):

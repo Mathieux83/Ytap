@@ -761,12 +761,17 @@ def play_audio_with_vlc(video_id, title, loop=False):
 
 
 def _player_order():
-    # Windows: mpv.exe is a GUI-subsystem binary that only attaches to
-    # the console when launched through mpv.com; without that launcher
-    # its terminal status line never shows and keyboard controls are
-    # dead. VLC is the dependable default there, with mpv as fallback.
-    # On other platforms mpv's terminal playback works as-is, so mpv
-    # leads and VLC is the fallback when mpv is not installed.
+    # YTAP_PLAYER=mpv|vlc forces one player (useful to test the
+    # other player's path, or to pin a preference).
+    forced = os.environ.get("YTAP_PLAYER", "").strip().lower()
+    if forced == "mpv":
+        return (("mpv", get_mpv_path, play_audio_with_mpv),)
+    if forced == "vlc":
+        return (("vlc", get_vlc_path, play_audio_with_vlc),)
+    # Default order: VLC first on Windows, mpv first elsewhere, each
+    # falling back to the other when it is not installed. Both
+    # players run silently under Ytap's terminal UI (mpv via IPC,
+    # VLC via HTTP), so the order is a preference, not a workaround.
     if os.name == "nt":
         return (
             ("vlc", get_vlc_path, play_audio_with_vlc),
