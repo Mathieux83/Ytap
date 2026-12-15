@@ -136,9 +136,7 @@ def _console_mpv_next_to(mpv_path):
                     key, separator, value = line.partition("=")
                     if separator and key.strip() == "path":
                         target = value.strip().strip('"')
-                        candidate = os.path.join(
-                            os.path.dirname(target), "mpv.com"
-                        )
+                        candidate = os.path.join(os.path.dirname(target), "mpv.com")
                         if os.path.isfile(candidate):
                             return candidate
         except OSError:
@@ -287,9 +285,7 @@ class _WinKeyReader:
         if self._handle is None or self._handle == wintypes.HANDLE(-1).value:
             raise OSError("no console input handle")
         mode = wintypes.DWORD(0)
-        if not self._kernel32.GetConsoleMode(
-            self._handle, ctypes.byref(mode)
-        ):
+        if not self._kernel32.GetConsoleMode(self._handle, ctypes.byref(mode)):
             raise OSError("stdin is not a console")
         self._saved_mode = mode.value
         # Char-by-char input without echo; keep ENABLE_PROCESSED_INPUT
@@ -319,15 +315,21 @@ class _WinKeyReader:
         ctypes = self._ctypes
         wintypes = self._wintypes
         available = wintypes.DWORD(0)
-        if not self._kernel32.GetNumberOfConsoleInputEvents(
-            self._handle, ctypes.byref(available)
-        ) or available.value == 0:
+        if (
+            not self._kernel32.GetNumberOfConsoleInputEvents(
+                self._handle, ctypes.byref(available)
+            )
+            or available.value == 0
+        ):
             return None
         record = self._record_type()
         read = wintypes.DWORD(0)
-        if not self._kernel32.ReadConsoleInputW(
-            self._handle, ctypes.byref(record), 1, ctypes.byref(read)
-        ) or read.value == 0:
+        if (
+            not self._kernel32.ReadConsoleInputW(
+                self._handle, ctypes.byref(record), 1, ctypes.byref(read)
+            )
+            or read.value == 0
+        ):
             return None
         if record.EventType != 0x0001:  # KEY_EVENT
             return None
@@ -375,9 +377,7 @@ class _PosixKeyReader:
         return key
 
     def close(self):
-        self._termios.tcsetattr(
-            self._fd, self._termios.TCSADRAIN, self._saved
-        )
+        self._termios.tcsetattr(self._fd, self._termios.TCSADRAIN, self._saved)
 
 
 def _make_key_reader():
@@ -450,8 +450,7 @@ def _run_playback_ui(driver, read_key=None, console=None):
             if state.ended:
                 break
             description = (
-                f"{_format_time(state.position)} / "
-                f"{_format_time(state.duration)}"
+                f"{_format_time(state.position)} / {_format_time(state.duration)}"
             )
             if state.paused:
                 description += " (paused)"
@@ -660,16 +659,18 @@ class _WinPipeTransport:
                     error = ctypes.get_last_error()
                     if error == 997:  # ERROR_IO_PENDING
                         self._kernel32.WaitForSingleObject(event, 0xFFFFFFFF)
-                        if not self._kernel32.GetOverlappedResult(
-                            self._handle,
-                            ctypes.byref(overlapped),
-                            ctypes.byref(read),
-                            False,
+                        if (
+                            not self._kernel32.GetOverlappedResult(
+                                self._handle,
+                                ctypes.byref(overlapped),
+                                ctypes.byref(read),
+                                False,
+                            )
+                            and ctypes.get_last_error() != 234
                         ):
                             # ERROR_MORE_DATA (234): message larger
                             # than the buffer; bytes read are valid.
-                            if ctypes.get_last_error() != 234:
-                                return self._buffer or None
+                            return self._buffer or None
                     elif error != 234:
                         return self._buffer or None
             finally:
@@ -785,9 +786,7 @@ def _open_windows_pipe(ipc_path):
         None,
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
-        raise OSError(
-            f"CreateFile on mpv pipe failed: {ctypes.get_last_error()}"
-        )
+        raise OSError(f"CreateFile on mpv pipe failed: {ctypes.get_last_error()}")
     mode = wintypes.DWORD(0x00000002)  # PIPE_READMODE_MESSAGE
     kernel32.SetNamedPipeHandleState(handle, ctypes.byref(mode), None, None)
     return _WinPipeTransport(handle, kernel32)
@@ -824,9 +823,7 @@ class _MpvDriver:
                 # Handshake: some mpv builds accept the pipe but never
                 # answer IPC. Fail fast so the caller can try another
                 # mpv binary or fall back to VLC instead of hanging.
-                response = driver._command(
-                    "get_property", "mpv-version", timeout=2.0
-                )
+                response = driver._command("get_property", "mpv-version", timeout=2.0)
                 if not response or response.get("error") != "success":
                     driver.close()
                     raise OSError("mpv IPC did not answer the handshake")
@@ -859,9 +856,12 @@ class _MpvDriver:
         with self._lock:
             self._next_id += 1
             request_id = self._next_id
-        payload = json.dumps(
-            {"command": list(args), "request_id": request_id}
-        ).encode("utf-8") + b"\n"
+        payload = (
+            json.dumps({"command": list(args), "request_id": request_id}).encode(
+                "utf-8"
+            )
+            + b"\n"
+        )
         try:
             self._transport.write(payload)
         except OSError:
@@ -1019,9 +1019,9 @@ class _VlcDriver:
     def __init__(self, process, http_port, http_password):
         self._process = process
         self._port = http_port
-        self._auth = base64.b64encode(
-            f":{http_password}".encode("utf-8")
-        ).decode("ascii")
+        self._auth = base64.b64encode(f":{http_password}".encode("utf-8")).decode(
+            "ascii"
+        )
         self._position = 0
         self._duration = None
         self._paused = False
@@ -1030,9 +1030,7 @@ class _VlcDriver:
         self._wait_ready()
 
     def _request(self, path):
-        connection = http.client.HTTPConnection(
-            "127.0.0.1", self._port, timeout=1
-        )
+        connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=1)
         try:
             connection.request(
                 "GET", path, headers={"Authorization": f"Basic {self._auth}"}
@@ -1067,17 +1065,13 @@ class _VlcDriver:
 
     def poll_state(self):
         if self._process.poll() is not None:
-            return _PlaybackState(
-                self._position, self._duration, self._paused, True
-            )
+            return _PlaybackState(self._position, self._duration, self._paused, True)
         try:
             state, position, duration, volume = _parse_vlc_status(
                 self._request("/requests/status.xml")
             )
         except (OSError, http.client.HTTPException, ValueError):
-            return _PlaybackState(
-                self._position, self._duration, self._paused, False
-            )
+            return _PlaybackState(self._position, self._duration, self._paused, False)
         if position is not None:
             self._position = position
         if duration:
@@ -1086,9 +1080,7 @@ class _VlcDriver:
             self._volume = volume
         self._paused = state == "paused"
         ended = state == "stopped" and self._process.poll() is not None
-        return _PlaybackState(
-            self._position, self._duration, self._paused, ended
-        )
+        return _PlaybackState(self._position, self._duration, self._paused, ended)
 
     def toggle_pause(self):
         self._command("pl_pause")
@@ -1132,7 +1124,9 @@ def _no_window_kwargs():
 def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     vlc_path = get_vlc_path()
     if not vlc_path:
-        print("VLC is not installed or could not be found. Set YTAP_VLC_PATH if needed.")
+        print(
+            "VLC is not installed or could not be found. Set YTAP_VLC_PATH if needed."
+        )
         return False
 
     if video_url is None:
@@ -1189,9 +1183,7 @@ def _player_order():
 
 
 def play_audio(video_id, title, loop=False):
-    players = [
-        (name, play) for name, get_path, play in _player_order() if get_path()
-    ]
+    players = [(name, play) for name, get_path, play in _player_order() if get_path()]
     if not players:
         print("No supported player found. Install mpv or VLC to play audio.")
         return False

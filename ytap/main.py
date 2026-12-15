@@ -39,10 +39,16 @@ def _run_player():
                 if query:
                     results = search_youtube(query, search_type="video")
                     if results:
-                        options = "\n".join([f"{title} ({video_id})" for video_id, title in results])
+                        options = "\n".join(
+                            [f"{title} ({video_id})" for video_id, title in results]
+                        )
                         selected_video_id = select_option(options, "Select a video: ")
                         if selected_video_id:
-                            title = next(title for video_id, title in results if video_id == selected_video_id)
+                            title = next(
+                                title
+                                for video_id, title in results
+                                if video_id == selected_video_id
+                            )
                             _play_video(selected_video_id, title)
                     else:
                         print("No videos found for the query.")
@@ -56,7 +62,9 @@ def _run_player():
             if query:
                 results = search_youtube(query, search_type="playlist")
                 if results:
-                    options = "\n".join([f"{title} ({playlist_id})" for playlist_id, title in results])
+                    options = "\n".join(
+                        [f"{title} ({playlist_id})" for playlist_id, title in results]
+                    )
                     selected_playlist_id = select_option(options, "Select a playlist: ")
                     if selected_playlist_id:
                         play_playlist(selected_playlist_id)
@@ -80,7 +88,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="ytap", description="Search YouTube and play audio."
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     parser.add_argument("command", nargs="?", choices=("configure",))
     args = parser.parse_args(argv)
 
