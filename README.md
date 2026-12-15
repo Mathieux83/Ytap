@@ -17,18 +17,18 @@ Features:
 
 ### Linux
 
-Install Python 3.11 or newer, pipx, and either mpv or VLC using your
+Install Python 3.11 or newer (with pip), and either mpv or VLC using your
 distribution's package manager. For example:
 
 ```bash
 # Arch Linux
-sudo pacman -S python python-pipx mpv
+sudo pacman -S python python-pip mpv
 
 # Debian / Ubuntu
-sudo apt install python3 python3-pipx mpv
+sudo apt install python3 python3-pip mpv
 
 # Fedora
-sudo dnf install python3-pipx mpv
+sudo dnf install python3-pip mpv
 ```
 
 VLC can be installed instead of mpv. Install `fzf` if you want its interactive
@@ -36,29 +36,33 @@ selection interface; it is not required.
 
 ### Windows
 
-Install Python 3.11 or newer and pipx. Install either mpv or VLC separately.
+Install Python 3.11 or newer (with pip). Install either mpv or VLC separately.
 Make sure the player's executable is on `PATH`. For VLC installed in a
 non-standard location, set `YTAP_VLC_PATH` to the executable path.
 
 ## Install
 
-After installing the prerequisites, the Ytap installation command is the same
-on Linux and Windows:
+After installing the prerequisites, install Ytap from PyPI with pip — the
+command is the same on Linux and Windows:
+
+```console
+pip install ytap
+```
+
+Alternatively, for an isolated installation with
+[pipx](https://pipx.pypa.io/) or [uv](https://docs.astral.sh/uv/):
 
 ```console
 pipx install ytap
-```
-
-Alternatively, with [uv](https://docs.astral.sh/uv/):
-
-```console
+# or
 uv tool install ytap
 ```
 
 Once installed, `ytap` is available as a terminal command. If the command is
-not found after installing pipx, run `pipx ensurepath` and restart the terminal.
-As a fallback, `python -m ytap` runs the same command (for example when a pip
-installation put `ytap.exe` in a Scripts directory that is not on `PATH`).
+not found after installing with pipx, run `pipx ensurepath` and restart the
+terminal. As a fallback, `python -m ytap` runs the same command (for example
+when a pip installation put `ytap.exe` in a Scripts directory that is not on
+`PATH`).
 
 ## First use
 
@@ -134,11 +138,12 @@ Ctrl+C also quits from the menus and prompts (including inside `fzf`); use
 ## Update and uninstall
 
 ```console
-pipx upgrade ytap
-pipx uninstall ytap
+pip install --upgrade ytap
+pip uninstall ytap
 ```
 
-With uv, use `uv tool upgrade ytap` and `uv tool uninstall ytap` instead.
+With pipx, use `pipx upgrade ytap` and `pipx uninstall ytap`; with uv,
+`uv tool upgrade ytap` and `uv tool uninstall ytap`.
 Keep Ytap up to date: it relies on yt-dlp, and YouTube changes often break
 older versions.
 
