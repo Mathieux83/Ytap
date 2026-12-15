@@ -3,6 +3,7 @@ import html
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -23,6 +24,14 @@ from .config import load_api_key
 SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 PLAYLIST_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 
+# YouTube video IDs are exactly 11 characters: letters, digits, hyphens, underscores.
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _validate_video_id(video_id):
+    """Return True if *video_id* looks like a valid YouTube video ID."""
+    return bool(video_id) and YOUTUBE_VIDEO_ID_RE.match(video_id) is not None
+
 
 def search_youtube(query, search_type="video", event_type=None):
     api_key = load_api_key()
@@ -40,19 +49,24 @@ def search_youtube(query, search_type="video", event_type=None):
     if event_type:
         params["eventType"] = event_type
 
-    try:
-        response = requests.get(SEARCH_URL, params=params, timeout=15)
-        response.raise_for_status()
-        items = response.json().get("items", [])
-        id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
-        return [
-            (item["id"][id_key], html.unescape(item["snippet"]["title"]))
-            for item in items
-            if id_key in item.get("id", {})
-        ]
-    except requests.exceptions.RequestException as error:
-        print(f"Error connecting to YouTube API: {error}")
-        return []
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = requests.get(SEARCH_URL, params=params, timeout=15)
+            response.raise_for_status()
+            items = response.json().get("items", [])
+            id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
+            return [
+                (item["id"][id_key], html.unescape(item["snippet"]["title"]))
+                for item in items
+                if id_key in item.get("id", {})
+            ]
+        except requests.exceptions.RequestException as error:
+            last_error = error
+            if attempt < 2:
+                time.sleep(1 + attempt)
+    print(f"Error connecting to YouTube API: {last_error}")
+    return []
 
 
 def _read_line(prompt):
@@ -69,7 +83,7 @@ def _read_line(prompt):
     return raw
 
 
-def _read_text_line(prompt):
+def _read_text_line(prompt, timeout=None):
     """Read one line of text key by key when a console reader exists.
 
     input() cannot be trusted for Ctrl+C in ConPTY terminals: the
@@ -78,6 +92,10 @@ def _read_text_line(prompt):
     invalid choice. Reading keys directly (the same reader playback
     uses) makes Ctrl+C raise KeyboardInterrupt reliably, and Enter,
     Backspace and echo are handled here.
+
+    If *timeout* (in seconds) is given and no key is pressed within
+    that window, KeyboardInterrupt is raised so the caller is not
+    blocked forever in a non-interactive or hung terminal.
     """
     read_key, close_keys = _make_key_reader()
     if read_key is None:
@@ -85,8 +103,13 @@ def _read_text_line(prompt):
     sys.stdout.write(prompt)
     sys.stdout.flush()
     chars = []
+    deadline = None
+    if timeout is not None:
+        deadline = time.monotonic() + timeout
     try:
         while True:
+            if deadline is not None and time.monotonic() > deadline:
+                raise KeyboardInterrupt
             key = read_key()
             if key is None:
                 time.sleep(0.02)
@@ -151,6 +174,9 @@ def select_option(options, prompt):
 
 
 def get_video_url(video_id):
+    if not _validate_video_id(video_id):
+        print(f"Invalid YouTube video ID: {video_id!r}")
+        return ""
     video_url = f"https://www.youtube.com/watch?v={video_id}"
     options = {
         "format": "bestaudio/best",
@@ -362,9 +388,7 @@ class _WinKeyReader:
         wintypes = self._wintypes
         available = wintypes.DWORD(0)
         if (
-            not self._kernel32.GetNumberOfConsoleInputEvents(
-                self._handle, ctypes.byref(available)
-            )
+            not self._kernel32.GetNumberOfConsoleInputEvents(self._handle, ctypes.byref(available))
             or available.value == 0
         ):
             return None
@@ -497,9 +521,7 @@ def _run_playback_ui(driver, read_key=None, console=None):
             state = driver.poll_state()
             if state.ended:
                 break
-            description = (
-                f"{_format_time(state.position)} / {_format_time(state.duration)}"
-            )
+            description = f"{_format_time(state.position)} / {_format_time(state.duration)}"
             if state.paused:
                 description += " (paused)"
             progress.update(
@@ -905,10 +927,7 @@ class _MpvDriver:
             self._next_id += 1
             request_id = self._next_id
         payload = (
-            json.dumps({"command": list(args), "request_id": request_id}).encode(
-                "utf-8"
-            )
-            + b"\n"
+            json.dumps({"command": list(args), "request_id": request_id}).encode("utf-8") + b"\n"
         )
         try:
             self._transport.write(payload)
@@ -1067,9 +1086,7 @@ class _VlcDriver:
     def __init__(self, process, http_port, http_password):
         self._process = process
         self._port = http_port
-        self._auth = base64.b64encode(f":{http_password}".encode("utf-8")).decode(
-            "ascii"
-        )
+        self._auth = base64.b64encode(f":{http_password}".encode()).decode("ascii")
         self._position = 0
         self._duration = None
         self._paused = False
@@ -1080,9 +1097,7 @@ class _VlcDriver:
     def _request(self, path):
         connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=1)
         try:
-            connection.request(
-                "GET", path, headers={"Authorization": f"Basic {self._auth}"}
-            )
+            connection.request("GET", path, headers={"Authorization": f"Basic {self._auth}"})
             response = connection.getresponse()
             body = response.read()
             if response.status != 200:
@@ -1172,9 +1187,7 @@ def _no_window_kwargs():
 def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     vlc_path = get_vlc_path()
     if not vlc_path:
-        print(
-            "VLC is not installed or could not be found. Set YTAP_VLC_PATH if needed."
-        )
+        print("VLC is not installed or could not be found. Set YTAP_VLC_PATH if needed.")
         return False
 
     if video_url is None:
@@ -1185,9 +1198,7 @@ def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
 
     http_port = _free_tcp_port()
     http_password = uuid.uuid4().hex
-    command = _build_vlc_command(
-        vlc_path, video_url, http_port, http_password, loop=loop
-    )
+    command = _build_vlc_command(vlc_path, video_url, http_port, http_password, loop=loop)
     try:
         process = subprocess.Popen(
             command,
@@ -1245,7 +1256,7 @@ def play_audio(video_id, title, loop=False):
     return False
 
 
-def play_playlist(playlist_id):
+def play_playlist(playlist_id, loop=False):
     api_key = load_api_key()
     if not api_key:
         print("No YouTube API key configured. Run 'ytap configure' first.")
@@ -1257,12 +1268,20 @@ def play_playlist(playlist_id):
         "key": api_key,
         "maxResults": 50,
     }
-    try:
-        response = requests.get(PLAYLIST_URL, params=params, timeout=15)
-        response.raise_for_status()
-        items = response.json().get("items", [])
-    except requests.exceptions.RequestException as error:
-        print(f"Error fetching playlist: {error}")
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = requests.get(PLAYLIST_URL, params=params, timeout=15)
+            response.raise_for_status()
+            items = response.json().get("items", [])
+        except requests.exceptions.RequestException as error:
+            last_error = error
+            if attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+        break
+    else:
+        print(f"Error fetching playlist: {last_error}")
         return
 
     videos = [
@@ -1286,7 +1305,7 @@ def play_playlist(playlist_id):
 
     for video_id, title in videos:
         print(f"Now Playing: {title}")
-        play_audio(video_id, title, loop=False)
+        play_audio(video_id, title, loop=loop)
 
 
 def show_menu():
