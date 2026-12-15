@@ -259,53 +259,105 @@ class UtilsTests(unittest.TestCase):
             download=False,
         )
 
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.play_audio_with_vlc", return_value=True)
     @patch("ytap.utils.play_audio_with_mpv", return_value=True)
     @patch("ytap.utils.get_vlc_path", return_value="C:/VLC/vlc.exe")
     @patch("ytap.utils.get_mpv_path", return_value="C:/mpv/mpv.com")
     def test_windows_prefers_vlc_over_mpv(
-        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
         with patch("ytap.utils.os.name", "nt"):
             self.assertTrue(utils.play_audio("video-id", "A song"))
-        play_vlc.assert_called_once_with("video-id", "A song", loop=False)
+        play_vlc.assert_called_once_with(
+            "video-id", "A song", loop=False, video_url="https://audio.example/stream"
+        )
         play_mpv.assert_not_called()
 
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.play_audio_with_vlc", return_value=True)
     @patch("ytap.utils.play_audio_with_mpv", return_value=True)
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_path", return_value="C:/mpv/mpv.com")
     def test_windows_falls_back_to_mpv_without_vlc(
-        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
         with patch("ytap.utils.os.name", "nt"):
             self.assertTrue(utils.play_audio("video-id", "A song"))
-        play_mpv.assert_called_once_with("video-id", "A song", loop=False)
+        play_mpv.assert_called_once_with(
+            "video-id", "A song", loop=False, video_url="https://audio.example/stream"
+        )
         play_vlc.assert_not_called()
 
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.play_audio_with_vlc", return_value=True)
     @patch("ytap.utils.play_audio_with_mpv", return_value=True)
     @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
     @patch("ytap.utils.get_mpv_path", return_value="/usr/bin/mpv")
     def test_linux_prefers_mpv_over_vlc(
-        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
         with patch("ytap.utils.os.name", "posix"):
             self.assertTrue(utils.play_audio("video-id", "A song"))
-        play_mpv.assert_called_once_with("video-id", "A song", loop=False)
+        play_mpv.assert_called_once_with(
+            "video-id", "A song", loop=False, video_url="https://audio.example/stream"
+        )
         play_vlc.assert_not_called()
 
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.play_audio_with_vlc", return_value=True)
     @patch("ytap.utils.play_audio_with_mpv", return_value=True)
     @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
     @patch("ytap.utils.get_mpv_path", return_value=None)
     def test_linux_falls_back_to_vlc_without_mpv(
-        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
         with patch("ytap.utils.os.name", "posix"):
             self.assertTrue(utils.play_audio("video-id", "A song"))
-        play_vlc.assert_called_once_with("video-id", "A song", loop=False)
+        play_vlc.assert_called_once_with(
+            "video-id", "A song", loop=False, video_url="https://audio.example/stream"
+        )
         play_mpv.assert_not_called()
+
+    @patch("ytap.utils._run_playback_ui")
+    @patch("ytap.utils._MpvDriver")
+    @patch("ytap.utils.subprocess.Popen")
+    @patch(
+        "ytap.utils.get_mpv_candidates",
+        return_value=["C:/bundled/mpv.exe", "C:/mpv/mpv.exe"],
+    )
+    def test_mpv_tries_next_candidate_when_ipc_is_dead(
+        self, _candidates, popen, driver_cls, run_ui
+    ):
+        # A bundled mpv that accepts the pipe but never answers IPC
+        # must not hang playback: stop it and try the next binary.
+        processes = [Mock(returncode=0), Mock(returncode=0)]
+        popen.side_effect = processes
+        driver_cls.connect.side_effect = [
+            OSError("mpv IPC did not answer the handshake"),
+            Mock(),
+        ]
+        self.assertTrue(
+            utils.play_audio_with_mpv(
+                "video-id", "A song", video_url="https://audio.example/stream"
+            )
+        )
+        self.assertEqual(popen.call_count, 2)
+        processes[0].wait.assert_called()
+        run_ui.assert_called_once()
+
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
+    @patch("ytap.utils.play_audio_with_vlc", return_value=True)
+    @patch("ytap.utils.play_audio_with_mpv", return_value=False)
+    @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
+    @patch("ytap.utils.get_mpv_path", return_value="/usr/bin/mpv")
+    def test_play_audio_falls_back_when_first_player_fails(
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
+    ):
+        with patch("ytap.utils.os.name", "posix"):
+            self.assertTrue(utils.play_audio("video-id", "A song"))
+        play_mpv.assert_called_once()
+        play_vlc.assert_called_once()
 
     def test_win_key_from_record(self):
         self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")

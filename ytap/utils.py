@@ -132,21 +132,46 @@ def _console_mpv_next_to(mpv_path):
     return None
 
 
-def get_mpv_path():
+def get_mpv_candidates():
+    """Every distinct mpv binary worth trying, best first.
+
+    Windows machines can carry several mpv installs on PATH (an
+    official build, one bundled with another app, a Scoop shim) and
+    not all of them answer IPC. Playback tries each candidate until
+    one's IPC handshake succeeds.
+    """
+    candidates = []
+    seen = set()
+
+    def add(path):
+        if path:
+            key = os.path.normcase(os.path.abspath(path))
+            if key not in seen:
+                seen.add(key)
+                candidates.append(path)
+
     if os.name == "nt":
-        # mpv.exe is a GUI-subsystem binary: launched from a terminal it
-        # does not attach to the console, so the status line (playback
-        # time, progress) never shows and keyboard controls are dead.
-        # mpv.com is the console-subsystem launcher for the same player
-        # and keeps terminal output and input working.
-        console_mpv = shutil.which("mpv.com")
-        if console_mpv:
-            return console_mpv
+        # mpv.com is the console-subsystem launcher for mpv.exe and
+        # stays the preferred binary when present.
+        add(shutil.which("mpv.com"))
         mpv_path = shutil.which("mpv")
         if mpv_path:
-            return _console_mpv_next_to(mpv_path) or mpv_path
-        return mpv_path
-    return shutil.which("mpv")
+            add(_console_mpv_next_to(mpv_path) or mpv_path)
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            if not directory:
+                continue
+            for name in ("mpv.com", "mpv.exe"):
+                candidate = os.path.join(directory, name)
+                if os.path.isfile(candidate):
+                    add(_console_mpv_next_to(candidate) or candidate)
+    else:
+        add(shutil.which("mpv"))
+    return candidates
+
+
+def get_mpv_path():
+    candidates = get_mpv_candidates()
+    return candidates[0] if candidates else None
 
 
 def is_mpv_installed():
@@ -549,19 +574,43 @@ class _WinPipeTransport:
         import ctypes
         from ctypes import wintypes
 
-        written = wintypes.DWORD(0)
-        offset = 0
-        while offset < len(data):
-            chunk = data[offset:]
-            if not self._kernel32.WriteFile(
+        # Overlapped write with a timeout: a synchronous WriteFile to
+        # a pipe whose server stopped reading blocks forever and
+        # freezes the whole UI. Bound it and fail instead.
+        event = self._kernel32.CreateEventW(None, True, False, None)
+        if not event:
+            raise OSError("CreateEvent for mpv pipe write failed")
+
+        class OVERLAPPED(ctypes.Structure):
+            _fields_ = [
+                ("Internal", ctypes.POINTER(ctypes.c_ulong)),
+                ("InternalHigh", ctypes.POINTER(ctypes.c_ulong)),
+                ("Offset", wintypes.DWORD),
+                ("OffsetHigh", wintypes.DWORD),
+                ("hEvent", wintypes.HANDLE),
+            ]
+
+        try:
+            overlapped = OVERLAPPED()
+            overlapped.hEvent = event
+            written = wintypes.DWORD(0)
+            ok = self._kernel32.WriteFile(
                 self._handle,
-                chunk,
-                len(chunk),
+                data,
+                len(data),
                 ctypes.byref(written),
-                None,
-            ):
-                raise OSError("WriteFile to mpv pipe failed")
-            offset += written.value
+                ctypes.byref(overlapped),
+            )
+            if not ok:
+                error = ctypes.get_last_error()
+                if error != 997:  # ERROR_IO_PENDING
+                    raise OSError(f"WriteFile to mpv pipe failed: {error}")
+                wait = self._kernel32.WaitForSingleObject(event, 1000)
+                if wait != 0:  # WAIT_OBJECT_0
+                    self._kernel32.CancelIoEx(self._handle, ctypes.byref(overlapped))
+                    raise OSError("WriteFile to mpv pipe timed out")
+        finally:
+            self._kernel32.CloseHandle(event)
 
     def readline(self):
         import ctypes
@@ -570,13 +619,47 @@ class _WinPipeTransport:
         while b"\n" not in self._buffer:
             buffer = ctypes.create_string_buffer(65536)
             read = wintypes.DWORD(0)
-            ok = self._kernel32.ReadFile(
-                self._handle, buffer, 65536, ctypes.byref(read), None
-            )
-            # ERROR_MORE_DATA (234): message larger than the buffer;
-            # the bytes read so far are still valid, keep going.
-            if not ok and ctypes.get_last_error() != 234:
+            event = self._kernel32.CreateEventW(None, True, False, None)
+            if not event:
                 return self._buffer or None
+
+            class OVERLAPPED(ctypes.Structure):
+                _fields_ = [
+                    ("Internal", ctypes.POINTER(ctypes.c_ulong)),
+                    ("InternalHigh", ctypes.POINTER(ctypes.c_ulong)),
+                    ("Offset", wintypes.DWORD),
+                    ("OffsetHigh", wintypes.DWORD),
+                    ("hEvent", wintypes.HANDLE),
+                ]
+
+            try:
+                overlapped = OVERLAPPED()
+                overlapped.hEvent = event
+                ok = self._kernel32.ReadFile(
+                    self._handle,
+                    buffer,
+                    65536,
+                    ctypes.byref(read),
+                    ctypes.byref(overlapped),
+                )
+                if not ok:
+                    error = ctypes.get_last_error()
+                    if error == 997:  # ERROR_IO_PENDING
+                        self._kernel32.WaitForSingleObject(event, 0xFFFFFFFF)
+                        if not self._kernel32.GetOverlappedResult(
+                            self._handle,
+                            ctypes.byref(overlapped),
+                            ctypes.byref(read),
+                            False,
+                        ):
+                            # ERROR_MORE_DATA (234): message larger
+                            # than the buffer; bytes read are valid.
+                            if ctypes.get_last_error() != 234:
+                                return self._buffer or None
+                    elif error != 234:
+                        return self._buffer or None
+            finally:
+                self._kernel32.CloseHandle(event)
             if read.value == 0:
                 return self._buffer or None
             self._buffer += buffer.raw[: read.value]
@@ -652,6 +735,24 @@ def _kernel32():
         dword_pointer,
     ]
     kernel32.ReadConsoleInputW.restype = wintypes.BOOL
+    kernel32.CreateEventW.argtypes = [
+        wintypes.LPVOID,
+        wintypes.BOOL,
+        wintypes.BOOL,
+        wintypes.LPCWSTR,
+    ]
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    kernel32.CancelIoEx.restype = wintypes.BOOL
+    kernel32.GetOverlappedResult.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPVOID,
+        dword_pointer,
+        wintypes.BOOL,
+    ]
+    kernel32.GetOverlappedResult.restype = wintypes.BOOL
     return kernel32
 
 
@@ -666,7 +767,7 @@ def _open_windows_pipe(ipc_path):
         0,
         None,
         3,  # OPEN_EXISTING
-        0,
+        0x40000000,  # FILE_FLAG_OVERLAPPED (bounded writes)
         None,
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
@@ -705,7 +806,17 @@ class _MpvDriver:
                     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     sock.connect(ipc_path)
                     transport = _SocketTransport(sock)
-                return cls(transport, process)
+                driver = cls(transport, process)
+                # Handshake: some mpv builds accept the pipe but never
+                # answer IPC. Fail fast so the caller can try another
+                # mpv binary or fall back to VLC instead of hanging.
+                response = driver._command(
+                    "get_property", "mpv-version", timeout=2.0
+                )
+                if not response or response.get("error") != "success":
+                    driver.close()
+                    raise OSError("mpv IPC did not answer the handshake")
+                return driver
             except OSError as error:
                 last_error = error
                 time.sleep(0.05)
@@ -789,43 +900,49 @@ class _MpvDriver:
             pass
 
 
-def play_audio_with_mpv(video_id, title, loop=False):
-    mpv_path = get_mpv_path()
-    if not mpv_path:
+def play_audio_with_mpv(video_id, title, loop=False, video_url=None):
+    candidates = get_mpv_candidates()
+    if not candidates:
         print("mpv is not installed or is not available on PATH.")
         return False
-    video_url = get_video_url(video_id)
+    if video_url is None:
+        video_url = get_video_url(video_id)
     if not video_url:
         print(f"Failed to get an audio URL for {video_id} ({title}).")
         return False
 
-    ipc_path = _mpv_ipc_path()
-    command = _build_mpv_command(mpv_path, ipc_path, video_url, loop=loop)
-    try:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **_no_window_kwargs(),
-        )
-    except OSError as error:
-        print(f"An error occurred while starting mpv: {error}")
-        return False
-
-    driver = None
-    try:
+    for mpv_path in candidates:
+        ipc_path = _mpv_ipc_path()
+        command = _build_mpv_command(mpv_path, ipc_path, video_url, loop=loop)
         try:
-            driver = _MpvDriver.connect(ipc_path, process)
-        except OSError:
-            driver = None
-        return _drive_playback(process, driver, "mpv")
-    finally:
-        if os.name != "nt":
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **_no_window_kwargs(),
+            )
+        except OSError as error:
+            print(f"An error occurred while starting mpv: {error}")
+            continue
+
+        try:
             try:
-                os.unlink(ipc_path)
+                driver = _MpvDriver.connect(ipc_path, process)
             except OSError:
-                pass
+                # This mpv binary never answered IPC (some bundled
+                # builds do not): stop it and try the next candidate.
+                _stop_process(process)
+                continue
+            return _drive_playback(process, driver, "mpv")
+        finally:
+            if os.name != "nt":
+                try:
+                    os.unlink(ipc_path)
+                except OSError:
+                    pass
+    print("mpv did not answer its IPC interface; cannot control playback.")
+    return False
 
 
 # --- VLC driver (HTTP interface) ------------------------------------------
@@ -998,13 +1115,14 @@ def _no_window_kwargs():
     return {}
 
 
-def play_audio_with_vlc(video_id, title, loop=False):
+def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     vlc_path = get_vlc_path()
     if not vlc_path:
         print("VLC is not installed or could not be found. Set YTAP_VLC_PATH if needed.")
         return False
 
-    video_url = get_video_url(video_id)
+    if video_url is None:
+        video_url = get_video_url(video_id)
     if not video_url:
         print(f"Failed to get an audio URL for {video_id} ({title}).")
         return False
@@ -1057,10 +1175,19 @@ def _player_order():
 
 
 def play_audio(video_id, title, loop=False):
-    for _name, get_path, play in _player_order():
-        if get_path():
-            return play(video_id, title, loop=loop)
-    print("No supported player found. Install mpv or VLC to play audio.")
+    players = [
+        (name, play) for name, get_path, play in _player_order() if get_path()
+    ]
+    if not players:
+        print("No supported player found. Install mpv or VLC to play audio.")
+        return False
+    video_url = get_video_url(video_id)
+    if not video_url:
+        print(f"Failed to get an audio URL for {video_id} ({title}).")
+        return False
+    for _name, play in players:
+        if play(video_id, title, loop=loop, video_url=video_url):
+            return True
     return False
 
 
