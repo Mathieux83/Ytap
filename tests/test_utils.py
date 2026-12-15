@@ -71,19 +71,22 @@ class UtilsTests(unittest.TestCase):
         self.assertIn("--input-ipc-server=/tmp/ytap.sock", command)
         self.assertEqual(command[-1], "https://audio.example/stream")
 
-    def test_vlc_command_uses_silent_rc_interface(self):
-        # VLC must stay silent too: dummy interface (plain "-I rc"
-        # makes Windows vlc.exe allocate its own console window) with
-        # RC on a loopback TCP port; Ytap renders the progress and
-        # forwards the keys.
+    def test_vlc_command_uses_silent_http_interface(self):
+        # VLC must stay silent too: dummy interface with HTTP control
+        # on loopback. The RC interface is unusable on Windows:
+        # vlc.exe allocates its own console window for it.
         command = utils._build_vlc_command(
-            "/usr/bin/vlc", "https://audio.example/stream", 42123, loop=True
+            "/usr/bin/vlc", "https://audio.example/stream", 42123, "secret", loop=True
         )
         self.assertEqual(command[:3], ["/usr/bin/vlc", "-I", "dummy"])
         self.assertIn("--extraintf", command)
-        self.assertIn("rc", command)
-        self.assertIn("--rc-host", command)
-        self.assertIn("127.0.0.1:42123", command)
+        self.assertIn("http", command)
+        self.assertIn("--http-host", command)
+        self.assertIn("127.0.0.1", command)
+        self.assertIn("--http-port", command)
+        self.assertIn("42123", command)
+        self.assertIn("--http-password", command)
+        self.assertIn("secret", command)
         self.assertIn("--no-video", command)
         self.assertIn("--play-and-exit", command)
         self.assertIn("--repeat", command)
@@ -95,14 +98,18 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual(utils._format_time(3725), "1:02:05")
         self.assertEqual(utils._format_time(None), "--:--")
 
-    def test_rc_int_parsing(self):
-        self.assertEqual(utils._parse_rc_int("30"), 30)
-        self.assertEqual(utils._parse_rc_int("> 30"), 30)
-        self.assertEqual(utils._parse_rc_int("> > 5"), 5)
-        self.assertEqual(utils._parse_rc_int("( audio volume: 26 )"), 26)
-        self.assertIsNone(utils._parse_rc_int("VLC media player 3.0.20"))
-        self.assertIsNone(utils._parse_rc_int("> "))
-        self.assertIsNone(utils._parse_rc_int("Bye-bye!"))
+    def test_vlc_status_parsing(self):
+        xml_text = (
+            "<root><state>paused</state><time>12</time>"
+            "<length>225</length><volume>180</volume></root>"
+        )
+        self.assertEqual(
+            utils._parse_vlc_status(xml_text), ("paused", 12, 225, 180)
+        )
+        self.assertEqual(
+            utils._parse_vlc_status("<root><state>playing</state></root>"),
+            ("playing", None, None, None),
+        )
 
     def test_dispatch_key_forwards_to_driver(self):
         driver = Mock()
@@ -180,18 +187,20 @@ class UtilsTests(unittest.TestCase):
     @patch("ytap.utils.subprocess.Popen")
     @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
-    def test_vlc_playback_uses_rc_socket(
+    def test_vlc_playback_uses_http_control(
         self, _vlc_path, _url, popen, _port, driver_cls, run_ui
     ):
         process = Mock(returncode=0)
         popen.return_value = process
         self.assertTrue(utils.play_audio_with_vlc("video-id", "A song"))
-        # VLC gets no console at all: control goes through the RC
-        # socket, so Windows cannot spawn a VLC console window.
+        # VLC gets no console at all: control goes through the HTTP
+        # interface, so Windows cannot spawn a VLC console window.
         self.assertEqual(popen.call_args.kwargs["stdin"], utils.subprocess.DEVNULL)
         self.assertEqual(popen.call_args.kwargs["stdout"], utils.subprocess.DEVNULL)
         self.assertEqual(popen.call_args.kwargs["stderr"], utils.subprocess.DEVNULL)
-        driver_cls.assert_called_once_with(process, 42123)
+        driver_cls.assert_called_once()
+        self.assertEqual(driver_cls.call_args.args[0], process)
+        self.assertEqual(driver_cls.call_args.args[1], 42123)
         run_ui.assert_called_once()
 
     def test_windows_prefers_console_mpv_com_over_gui_mpv_exe(self):

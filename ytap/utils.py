@@ -1,8 +1,8 @@
+import base64
 import html
+import http.client
 import json
 import os
-import queue
-import re
 import shutil
 import socket
 import subprocess
@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
+import xml.etree.ElementTree
 
 import requests
 import yt_dlp
@@ -554,7 +555,7 @@ def play_audio_with_mpv(video_id, title, loop=False):
                 pass
 
 
-# --- VLC driver (RC interface) --------------------------------------------
+# --- VLC driver (HTTP interface) ------------------------------------------
 
 
 def _free_tcp_port():
@@ -563,20 +564,24 @@ def _free_tcp_port():
         return sock.getsockname()[1]
 
 
-def _build_vlc_command(vlc_path, video_url, rc_port, loop=False):
-    # Dummy main interface + RC as an extra interface on a loopback
-    # TCP port. Plain "-I rc" makes Windows vlc.exe allocate its own
-    # console window and read keys from there, ignoring inherited
-    # pipes; the dummy interface allocates nothing and the RC socket
-    # behaves the same on every platform.
+def _build_vlc_command(vlc_path, video_url, http_port, http_password, loop=False):
+    # Dummy main interface + HTTP as an extra interface on loopback.
+    # The RC interface is unusable on Windows: vlc.exe allocates its
+    # own console window for it (even in TCP mode) and ignores
+    # inherited pipes. The HTTP interface allocates nothing, so VLC
+    # stays completely silent and windowless.
     command = [
         vlc_path,
         "-I",
         "dummy",
         "--extraintf",
-        "rc",
-        "--rc-host",
-        f"127.0.0.1:{rc_port}",
+        "http",
+        "--http-host",
+        "127.0.0.1",
+        "--http-port",
+        str(http_port),
+        "--http-password",
+        http_password,
         "--no-video",
         "--play-and-exit",
     ]
@@ -586,164 +591,137 @@ def _build_vlc_command(vlc_path, video_url, rc_port, loop=False):
     return command
 
 
-def _parse_rc_int(line):
-    """Integer of a VLC RC response line, or None.
+def _parse_vlc_status(xml_text):
+    """(state, time, length, volume) from VLC's status.xml."""
+    root = xml.etree.ElementTree.fromstring(xml_text)
 
-    Responses arrive as a bare integer line (TCP) or prompt-prefixed
-    ("> 30"); banner text and prompts are not integers.
-    """
-    text = re.sub(r"^[>\s]+", "", line.strip())
-    if re.fullmatch(r"-?\d+", text):
-        return int(text)
-    match = re.search(r"audio volume: (-?\d+)", text)
-    return int(match.group(1)) if match else None
+    def _int(tag):
+        element = root.find(tag)
+        if element is None or not element.text:
+            return None
+        try:
+            return int(element.text)
+        except ValueError:
+            return None
+
+    state_element = root.find("state")
+    state = state_element.text if state_element is not None else None
+    return state, _int("time"), _int("length"), _int("volume")
 
 
 class _VlcDriver:
-    """VLC RC interface client over a loopback TCP socket."""
+    """VLC HTTP interface client (loopback, password-protected)."""
 
-    def __init__(self, process, rc_port):
+    def __init__(self, process, http_port, http_password):
         self._process = process
-        self._lines = queue.Queue()
-        self._duration = None
+        self._port = http_port
+        self._auth = base64.b64encode(
+            f":{http_password}".encode("utf-8")
+        ).decode("ascii")
         self._position = 0
+        self._duration = None
         self._paused = False
+        self._volume = None
         self._saved_volume = None
-        self._last_position = 0
-        self._last_change = time.monotonic()
-        self._stream = self._connect(rc_port)
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
-        self._reader.start()
-        self._wait_for_banner()
+        self._wait_ready()
 
-    def _connect(self, rc_port, timeout=5.0):
+    def _request(self, path):
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=1
+        )
+        try:
+            connection.request(
+                "GET", path, headers={"Authorization": f"Basic {self._auth}"}
+            )
+            response = connection.getresponse()
+            body = response.read()
+            if response.status != 200:
+                raise OSError(f"VLC HTTP status {response.status}")
+            return body.decode("utf-8", "ignore")
+        finally:
+            connection.close()
+
+    def _wait_ready(self, timeout=5.0):
         deadline = time.monotonic() + timeout
         last_error = None
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
                 break
             try:
-                sock = socket.create_connection(
-                    ("127.0.0.1", rc_port), timeout=1
-                )
-                # create_connection leaves the socket in timeout mode;
-                # the reader thread needs blocking reads.
-                sock.settimeout(None)
-                return sock.makefile("rwb", buffering=0)
-            except OSError as error:
+                self._request("/requests/status.xml")
+                return
+            except (OSError, http.client.HTTPException) as error:
                 last_error = error
                 time.sleep(0.05)
-        raise OSError(f"could not connect to VLC RC: {last_error}")
+        raise OSError(f"could not connect to VLC HTTP: {last_error}")
 
-    def _read_loop(self):
+    def _command(self, command):
         try:
-            for line in self._stream:
-                self._lines.put(line.decode("utf-8", "ignore").rstrip("\r\n"))
-        except (OSError, ValueError):
+            self._request(f"/requests/status.xml?command={command}")
+        except (OSError, http.client.HTTPException):
             pass
-
-    def _wait_for_banner(self, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self._process.poll() is not None:
-                return
-            try:
-                line = self._lines.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if "Command Line Interface initialized" in line:
-                return
-
-    def _send(self, command):
-        try:
-            self._stream.write((command + "\n").encode("utf-8"))
-            self._stream.flush()
-        except (OSError, ValueError):
-            pass
-
-    def _query_int(self, command, timeout=0.4):
-        self._send(command)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                line = self._lines.get(timeout=0.05)
-            except queue.Empty:
-                continue
-            value = _parse_rc_int(line)
-            if value is not None:
-                return value
-        return None
 
     def poll_state(self):
         if self._process.poll() is not None:
             return _PlaybackState(
                 self._position, self._duration, self._paused, True
             )
-        position = self._query_int("get_time")
+        try:
+            state, position, duration, volume = _parse_vlc_status(
+                self._request("/requests/status.xml")
+            )
+        except (OSError, http.client.HTTPException, ValueError):
+            return _PlaybackState(
+                self._position, self._duration, self._paused, False
+            )
         if position is not None:
             self._position = position
-        if self._duration is None:
-            duration = self._query_int("get_length")
-            if duration:
-                self._duration = duration
-        # RC is_playing stays 1 while paused on some builds, so derive
-        # the pause state from position movement instead: optimistic
-        # toggle on key press, corrected if the position moves again
-        # or stays frozen well past a buffering stall.
-        now = time.monotonic()
-        if self._position != self._last_position:
-            if self._paused and self._position > self._last_position + 1:
-                self._paused = False
-            self._last_position = self._position
-            self._last_change = now
-        elif (
-            not self._paused
-            and self._position > 0
-            and now - self._last_change > 2.5
-            and not (self._duration and self._position >= self._duration)
-        ):
-            self._paused = True
+        if duration:
+            self._duration = duration
+        if volume is not None:
+            self._volume = volume
+        self._paused = state == "paused"
+        ended = state == "stopped" and self._process.poll() is not None
         return _PlaybackState(
-            self._position, self._duration, self._paused, False
+            self._position, self._duration, self._paused, ended
         )
 
     def toggle_pause(self):
-        self._send("pause")
-        self._paused = not self._paused
-        self._last_change = time.monotonic()
+        self._command("pl_pause")
 
     def seek(self, seconds):
-        self._send(f"seek {'+' if seconds >= 0 else ''}{seconds}")
+        self._command(f"seek&val={seconds:+d}s")
 
     def volume(self, steps):
-        self._send(f"{'volup' if steps > 0 else 'voldown'} {abs(steps)}")
+        self._command(f"volume&val={16 * steps:+d}")
 
     def toggle_mute(self):
-        # The RC interface has no mute command: save/restore volume.
+        # The HTTP interface has no mute command: save/restore volume.
         if self._saved_volume is None:
-            current = self._query_int("volume")
-            self._saved_volume = current if current else 256
-            self._send("volume 0")
+            self._saved_volume = self._volume if self._volume else 256
+            self._command("volume&val=0")
         else:
-            self._send(f"volume {self._saved_volume}")
+            self._command(f"volume&val={self._saved_volume}")
             self._saved_volume = None
 
     def quit(self):
-        # RC "quit" only closes the RC session over TCP; "shutdown"
-        # exits VLC itself.
-        self._send("shutdown")
+        # pl_stop with --play-and-exit makes VLC exit by itself.
+        self._command("pl_stop")
 
     def close(self):
-        try:
-            self._stream.close()
-        except (OSError, ValueError):
-            pass
+        pass
 
 
 def _no_window_kwargs():
-    """Popen kwargs keeping Windows players from opening a console."""
+    """Popen kwargs keeping Windows players from opening any window."""
     if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        return {
+            "creationflags": subprocess.CREATE_NO_WINDOW,
+            "startupinfo": startupinfo,
+        }
     return {}
 
 
@@ -758,8 +736,11 @@ def play_audio_with_vlc(video_id, title, loop=False):
         print(f"Failed to get an audio URL for {video_id} ({title}).")
         return False
 
-    rc_port = _free_tcp_port()
-    command = _build_vlc_command(vlc_path, video_url, rc_port, loop=loop)
+    http_port = _free_tcp_port()
+    http_password = uuid.uuid4().hex
+    command = _build_vlc_command(
+        vlc_path, video_url, http_port, http_password, loop=loop
+    )
     try:
         process = subprocess.Popen(
             command,
@@ -773,7 +754,7 @@ def play_audio_with_vlc(video_id, title, loop=False):
         return False
 
     try:
-        driver = _VlcDriver(process, rc_port)
+        driver = _VlcDriver(process, http_port, http_password)
     except OSError:
         driver = None
     return _drive_playback(process, driver, "VLC")
