@@ -5,10 +5,7 @@ from . import __version__
 from .config import load_api_key, save_api_key
 from .utils import (
     get_search_query,
-    is_mpv_installed,
-    is_vlc_installed,
-    play_audio_with_mpv,
-    play_audio_with_vlc,
+    play_audio,
     play_playlist,
     search_youtube,
     select_option,
@@ -29,12 +26,7 @@ def _configure():
 
 def _play_video(video_id, title):
     print(f"Now Playing: {title}")
-    if is_mpv_installed():
-        play_audio_with_mpv(video_id, title, loop=False)
-    elif is_vlc_installed():
-        play_audio_with_vlc(video_id, title, loop=False)
-    else:
-        print("No supported player found. Install mpv or VLC to play audio.")
+    play_audio(video_id, title, loop=False)
 
 
 def _run_player():

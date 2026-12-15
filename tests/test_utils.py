@@ -2,7 +2,7 @@ import os
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 from ytap import utils
 
@@ -100,6 +100,28 @@ class UtilsTests(unittest.TestCase):
                 utils.get_mpv_path(), os.path.join("C:/mpv", "mpv.com")
             )
 
+    def test_windows_resolves_mpv_com_behind_scoop_shim(self):
+        # Scoop puts a mpv.exe launcher in its shims folder; the real
+        # mpv.com is next to the binary named in the .shim file.
+        shim_contents = 'path = "C:/scoop/apps/mpv/current/mpv.exe"\n'
+        existing = {
+            os.path.join("C:/scoop/shims", "mpv.shim"),
+            os.path.join("C:/scoop/apps/mpv/current", "mpv.com"),
+        }
+        with patch("ytap.utils.os.name", "nt"), patch(
+            "ytap.utils.shutil.which",
+            side_effect=lambda cmd: "C:/scoop/shims/mpv.exe"
+            if cmd == "mpv"
+            else None,
+        ), patch(
+            "ytap.utils.os.path.isfile",
+            side_effect=lambda path: path in existing,
+        ), patch("builtins.open", mock_open(read_data=shim_contents)):
+            self.assertEqual(
+                utils.get_mpv_path(),
+                os.path.join("C:/scoop/apps/mpv/current", "mpv.com"),
+            )
+
     @patch("ytap.utils.yt_dlp.YoutubeDL")
     def test_video_url_uses_yt_dlp_python_api(self, youtube_dl):
         downloader = youtube_dl.return_value.__enter__.return_value
@@ -110,13 +132,70 @@ class UtilsTests(unittest.TestCase):
             download=False,
         )
 
+    @patch("ytap.utils.play_audio_with_vlc", return_value=True)
+    @patch("ytap.utils.play_audio_with_mpv", return_value=True)
+    @patch("ytap.utils.get_vlc_path", return_value="C:/VLC/vlc.exe")
+    @patch("ytap.utils.get_mpv_path", return_value="C:/mpv/mpv.com")
+    def test_windows_prefers_vlc_over_mpv(
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+    ):
+        with patch("ytap.utils.os.name", "nt"):
+            self.assertTrue(utils.play_audio("video-id", "A song"))
+        play_vlc.assert_called_once_with("video-id", "A song", loop=False)
+        play_mpv.assert_not_called()
+
+    @patch("ytap.utils.play_audio_with_vlc", return_value=True)
+    @patch("ytap.utils.play_audio_with_mpv", return_value=True)
+    @patch("ytap.utils.get_vlc_path", return_value=None)
+    @patch("ytap.utils.get_mpv_path", return_value="C:/mpv/mpv.com")
+    def test_windows_falls_back_to_mpv_without_vlc(
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+    ):
+        with patch("ytap.utils.os.name", "nt"):
+            self.assertTrue(utils.play_audio("video-id", "A song"))
+        play_mpv.assert_called_once_with("video-id", "A song", loop=False)
+        play_vlc.assert_not_called()
+
+    @patch("ytap.utils.play_audio_with_vlc", return_value=True)
+    @patch("ytap.utils.play_audio_with_mpv", return_value=True)
+    @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
+    @patch("ytap.utils.get_mpv_path", return_value="/usr/bin/mpv")
+    def test_linux_prefers_mpv_over_vlc(
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+    ):
+        with patch("ytap.utils.os.name", "posix"):
+            self.assertTrue(utils.play_audio("video-id", "A song"))
+        play_mpv.assert_called_once_with("video-id", "A song", loop=False)
+        play_vlc.assert_not_called()
+
+    @patch("ytap.utils.play_audio_with_vlc", return_value=True)
+    @patch("ytap.utils.play_audio_with_mpv", return_value=True)
+    @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
+    @patch("ytap.utils.get_mpv_path", return_value=None)
+    def test_linux_falls_back_to_vlc_without_mpv(
+        self, _mpv_path, _vlc_path, play_mpv, play_vlc
+    ):
+        with patch("ytap.utils.os.name", "posix"):
+            self.assertTrue(utils.play_audio("video-id", "A song"))
+        play_vlc.assert_called_once_with("video-id", "A song", loop=False)
+        play_mpv.assert_not_called()
+
+    @patch("ytap.utils.get_vlc_path", return_value=None)
+    @patch("ytap.utils.get_mpv_path", return_value=None)
+    def test_play_audio_reports_when_no_player_installed(
+        self, _mpv_path, _vlc_path
+    ):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(utils.play_audio("video-id", "A song"))
+        self.assertIn("No supported player found", output.getvalue())
+
     @patch("builtins.input", return_value="y")
-    @patch("ytap.utils.is_mpv_installed", return_value=True)
-    @patch("ytap.utils.play_audio_with_mpv")
+    @patch("ytap.utils.play_audio")
     @patch("ytap.utils.requests.get")
     @patch("ytap.utils.load_api_key", return_value="test-key")
     def test_playlist_passes_video_id_and_title_to_player(
-        self, _api_key, get, play, _is_mpv, _input
+        self, _api_key, get, play, _input
     ):
         get.return_value.json.return_value = {
             "items": [

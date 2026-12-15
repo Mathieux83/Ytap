@@ -94,6 +94,31 @@ def get_video_url(video_id):
         return ""
 
 
+def _console_mpv_next_to(mpv_path):
+    sibling = os.path.join(os.path.dirname(mpv_path), "mpv.com")
+    if os.path.isfile(sibling):
+        return sibling
+    # Scoop shims: the mpv.exe on PATH is a launcher in the shims
+    # folder, and its .shim file names the real binary. mpv.com sits
+    # next to that real binary, not next to the shim.
+    shim_path = os.path.splitext(mpv_path)[0] + ".shim"
+    if os.path.isfile(shim_path):
+        try:
+            with open(shim_path, encoding="utf-8", errors="ignore") as shim:
+                for line in shim:
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip() == "path":
+                        target = value.strip().strip('"')
+                        candidate = os.path.join(
+                            os.path.dirname(target), "mpv.com"
+                        )
+                        if os.path.isfile(candidate):
+                            return candidate
+        except OSError:
+            pass
+    return None
+
+
 def get_mpv_path():
     if os.name == "nt":
         # mpv.exe is a GUI-subsystem binary: launched from a terminal it
@@ -106,9 +131,7 @@ def get_mpv_path():
             return console_mpv
         mpv_path = shutil.which("mpv")
         if mpv_path:
-            sibling = os.path.join(os.path.dirname(mpv_path), "mpv.com")
-            if os.path.isfile(sibling):
-                return sibling
+            return _console_mpv_next_to(mpv_path) or mpv_path
         return mpv_path
     return shutil.which("mpv")
 
@@ -201,6 +224,32 @@ def play_audio_with_vlc(video_id, title, loop=False):
     return result.returncode == 0
 
 
+def _player_order():
+    # Windows: mpv.exe is a GUI-subsystem binary that only attaches to
+    # the console when launched through mpv.com; without that launcher
+    # its terminal status line never shows and keyboard controls are
+    # dead. VLC is the dependable default there, with mpv as fallback.
+    # On other platforms mpv's terminal playback works as-is, so mpv
+    # leads and VLC is the fallback when mpv is not installed.
+    if os.name == "nt":
+        return (
+            ("vlc", get_vlc_path, play_audio_with_vlc),
+            ("mpv", get_mpv_path, play_audio_with_mpv),
+        )
+    return (
+        ("mpv", get_mpv_path, play_audio_with_mpv),
+        ("vlc", get_vlc_path, play_audio_with_vlc),
+    )
+
+
+def play_audio(video_id, title, loop=False):
+    for _name, get_path, play in _player_order():
+        if get_path():
+            return play(video_id, title, loop=loop)
+    print("No supported player found. Install mpv or VLC to play audio.")
+    return False
+
+
 def play_playlist(playlist_id):
     api_key = load_api_key()
     if not api_key:
@@ -237,10 +286,9 @@ def play_playlist(playlist_id):
     if input("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
         return
 
-    player = play_audio_with_mpv if is_mpv_installed() else play_audio_with_vlc
     for video_id, title in videos:
         print(f"Now Playing: {title}")
-        player(video_id, title, loop=False)
+        play_audio(video_id, title, loop=False)
 
 
 def show_menu():
