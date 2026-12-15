@@ -685,7 +685,9 @@ class _MpvDriver:
         return None
 
     def _get_property(self, name):
-        response = self._command("get_property", name)
+        # Short timeout: a lost response must not stall the UI loop
+        # (and with it the keyboard) for a full second per property.
+        response = self._command("get_property", name, timeout=0.3)
         if response and response.get("error") == "success":
             return response.get("data")
         return None
