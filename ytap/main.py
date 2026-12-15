@@ -1,4 +1,5 @@
 import argparse
+import os
 from getpass import getpass
 
 from . import __version__
@@ -24,12 +25,12 @@ def _configure():
     print("API key saved.")
 
 
-def _play_video(video_id, title):
+def _play_video(video_id, title, loop=False):
     print(f"Now Playing: {title}")
-    play_audio(video_id, title, loop=False)
+    play_audio(video_id, title, loop=loop)
 
 
-def _run_player():
+def _run_player(loop=False):
     while True:
         selected_option = show_menu()
 
@@ -39,9 +40,9 @@ def _run_player():
                 if query:
                     results = search_youtube(query, search_type="video")
                     if results:
-                        options = "\n".join(
-                            [f"{title} ({video_id})" for video_id, title in results]
-                        )
+                        options = "\n".join([
+                            f"{title} ({video_id})" for video_id, title in results
+                        ])
                         selected_video_id = select_option(options, "Select a video: ")
                         if selected_video_id:
                             title = next(
@@ -49,7 +50,7 @@ def _run_player():
                                 for video_id, title in results
                                 if video_id == selected_video_id
                             )
-                            _play_video(selected_video_id, title)
+                            _play_video(selected_video_id, title, loop=loop)
                     else:
                         print("No videos found for the query.")
                         break
@@ -62,12 +63,12 @@ def _run_player():
             if query:
                 results = search_youtube(query, search_type="playlist")
                 if results:
-                    options = "\n".join(
-                        [f"{title} ({playlist_id})" for playlist_id, title in results]
-                    )
+                    options = "\n".join([
+                        f"{title} ({playlist_id})" for playlist_id, title in results
+                    ])
                     selected_playlist_id = select_option(options, "Select a playlist: ")
                     if selected_playlist_id:
-                        play_playlist(selected_playlist_id)
+                        play_playlist(selected_playlist_id, loop=loop)
                     else:
                         print("No playlist selected.")
                 else:
@@ -85,23 +86,52 @@ def _run_player():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="ytap", description="Search YouTube and play audio."
+    parser = argparse.ArgumentParser(prog="ytap", description="Search YouTube and play audio.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("command", nargs="?", choices=("configure",))
+    parser.add_argument(
+        "--query",
+        metavar="QUERY",
+        help="Search for a video and play the first result immediately.",
     )
     parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {__version__}"
+        "--playlist",
+        metavar="PLAYLIST_ID",
+        help="Play a YouTube playlist immediately.",
     )
-    parser.add_argument("command", nargs="?", choices=("configure",))
+    parser.add_argument(
+        "--player",
+        choices=("mpv", "vlc"),
+        help="Force a specific player (mpv or vlc).",
+    )
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="Loop the current track or playlist indefinitely.",
+    )
     args = parser.parse_args(argv)
 
     try:
         if args.command == "configure":
             _configure()
             return
+        if args.player:
+            os.environ["YTAP_PLAYER"] = args.player
         if not load_api_key():
             print("No YouTube API key configured. Run 'ytap configure' to set it up.")
             return
-        _run_player()
+        if args.query:
+            results = search_youtube(args.query, search_type="video")
+            if results:
+                video_id, title = results[0]
+                _play_video(video_id, title, loop=args.loop)
+            else:
+                print("No videos found for the query.")
+            return
+        if args.playlist:
+            play_playlist(args.playlist, loop=args.loop)
+            return
+        _run_player(loop=args.loop)
     except (KeyboardInterrupt, EOFError):
         print("\nExiting the application...")
 
