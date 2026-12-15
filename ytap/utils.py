@@ -214,6 +214,96 @@ def _read_key_windows():
     return key
 
 
+def _win_key_from_record(virtual_key, char, key_down):
+    """Normalize one Windows KEY_EVENT_RECORD to a Ytap key, or None."""
+    if not key_down:
+        return None
+    arrows = {0x25: "LEFT", 0x26: "UP", 0x27: "RIGHT", 0x28: "DOWN"}
+    if virtual_key in arrows:
+        return arrows[virtual_key]
+    if char:
+        return char
+    if virtual_key == 0x20:  # VK_SPACE
+        return " "
+    return None
+
+
+class _WinKeyReader:
+    """Keyboard reader via ReadConsoleInputW.
+
+    msvcrt.kbhit() misses keystrokes in some ConPTY terminals
+    (VS Code integrated terminal), leaving playback keys dead while
+    the progress bar works. Reading console input records directly
+    is reliable there and gives arrow keys via virtual-key codes.
+    """
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32.GetStdHandle.restype = wintypes.HANDLE
+        self._handle = self._kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        if self._handle is None or self._handle == wintypes.HANDLE(-1).value:
+            raise OSError("no console input handle")
+        mode = wintypes.DWORD(0)
+        if not self._kernel32.GetConsoleMode(
+            self._handle, ctypes.byref(mode)
+        ):
+            raise OSError("stdin is not a console")
+        self._saved_mode = mode.value
+        # Char-by-char input without echo; keep ENABLE_PROCESSED_INPUT
+        # so Ctrl+C still raises KeyboardInterrupt.
+        new_mode = mode.value & ~0x0002 & ~0x0004  # LINE_INPUT, ECHO_INPUT
+        self._kernel32.SetConsoleMode(self._handle, new_mode)
+
+        class KEY_EVENT_RECORD(ctypes.Structure):
+            _fields_ = [
+                ("bKeyDown", wintypes.BOOL),
+                ("wRepeatCount", wintypes.WORD),
+                ("wVirtualKeyCode", wintypes.WORD),
+                ("wVirtualScanCode", wintypes.WORD),
+                ("uChar", wintypes.WCHAR),
+                ("dwControlKeyState", wintypes.DWORD),
+            ]
+
+        class INPUT_RECORD(ctypes.Structure):
+            _fields_ = [
+                ("EventType", wintypes.WORD),
+                ("KeyEvent", KEY_EVENT_RECORD),
+            ]
+
+        self._record_type = INPUT_RECORD
+
+    def read(self):
+        ctypes = self._ctypes
+        wintypes = self._wintypes
+        available = wintypes.DWORD(0)
+        if not self._kernel32.GetNumberOfConsoleInputEvents(
+            self._handle, ctypes.byref(available)
+        ) or available.value == 0:
+            return None
+        record = self._record_type()
+        read = wintypes.DWORD(0)
+        if not self._kernel32.ReadConsoleInputW(
+            self._handle, ctypes.byref(record), 1, ctypes.byref(read)
+        ) or read.value == 0:
+            return None
+        if record.EventType != 0x0001:  # KEY_EVENT
+            return None
+        key_event = record.KeyEvent
+        return _win_key_from_record(
+            key_event.wVirtualKeyCode,
+            key_event.uChar,
+            bool(key_event.bKeyDown),
+        )
+
+    def close(self):
+        self._kernel32.SetConsoleMode(self._handle, self._saved_mode)
+
+
 class _PosixKeyReader:
     def __init__(self):
         import termios
@@ -257,7 +347,11 @@ def _make_key_reader():
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return None, None
     if os.name == "nt":
-        return _read_key_windows, lambda: None
+        try:
+            reader = _WinKeyReader()
+        except Exception:
+            return _read_key_windows, lambda: None
+        return reader.read, reader.close
     try:
         reader = _PosixKeyReader()
     except Exception:
@@ -330,8 +424,15 @@ def _run_playback_ui(driver, read_key=None, console=None):
                 description=description,
             )
             if read_key is not None:
-                key = read_key()
-                if key is not None and _dispatch_key(driver, key):
+                quit_requested = False
+                while True:
+                    key = read_key()
+                    if key is None:
+                        break
+                    if _dispatch_key(driver, key):
+                        quit_requested = True
+                        break
+                if quit_requested:
                     break
             time.sleep(0.1)
 

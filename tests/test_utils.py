@@ -307,6 +307,17 @@ class UtilsTests(unittest.TestCase):
         play_vlc.assert_called_once_with("video-id", "A song", loop=False)
         play_mpv.assert_not_called()
 
+    def test_win_key_from_record(self):
+        self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")
+        self.assertEqual(utils._win_key_from_record(0x27, "", True), "RIGHT")
+        self.assertEqual(utils._win_key_from_record(0x26, "", True), "UP")
+        self.assertEqual(utils._win_key_from_record(0x28, "", True), "DOWN")
+        self.assertEqual(utils._win_key_from_record(0x51, "q", True), "q")
+        self.assertEqual(utils._win_key_from_record(0x20, " ", True), " ")
+        self.assertEqual(utils._win_key_from_record(0x20, "", True), " ")
+        self.assertIsNone(utils._win_key_from_record(0x51, "q", False))
+        self.assertIsNone(utils._win_key_from_record(0x10, "", True))
+
     def test_mpv_driver_roundtrips_over_transport(self):
         import json as json_module
         import queue as queue_module
