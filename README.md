@@ -8,18 +8,18 @@ it, Ytap uses numbered menus.
 
 ### Linux
 
-Install Python 3.10 or newer, pipx, Git, and either mpv or VLC using your
+Install Python 3.11 or newer, pipx, and either mpv or VLC using your
 distribution's package manager. For example:
 
 ```bash
 # Arch Linux
-sudo pacman -S python python-pipx git mpv
+sudo pacman -S python python-pipx mpv
 
 # Debian / Ubuntu
-sudo apt install python3 python3-pipx git mpv
+sudo apt install python3 python3-pipx mpv
 
 # Fedora
-sudo dnf install python3-pipx git mpv
+sudo dnf install python3-pipx mpv
 ```
 
 VLC can be installed instead of mpv. Install `fzf` if you want its interactive
@@ -27,7 +27,7 @@ selection interface; it is not required.
 
 ### Windows
 
-Install Python 3.10 or newer, Git, and pipx. Install either mpv or VLC separately.
+Install Python 3.11 or newer and pipx. Install either mpv or VLC separately.
 Make sure the player's executable is on `PATH`. For VLC installed in a
 non-standard location, set `YTAP_VLC_PATH` to the executable path.
 
@@ -37,12 +37,17 @@ After installing the prerequisites, the Ytap installation command is the same
 on Linux and Windows:
 
 ```console
-pipx install git+https://github.com/Mathieux83/Ytap.git
+pipx install ytap
 ```
 
-The Git URL installation requires Git. Once installed, pipx makes `ytap`
-available as a terminal command. If the command is not found after installing
-pipx, run `pipx ensurepath` and restart the terminal.
+Alternatively, with [uv](https://docs.astral.sh/uv/):
+
+```console
+uv tool install ytap
+```
+
+Once installed, `ytap` is available as a terminal command. If the command is
+not found after installing pipx, run `pipx ensurepath` and restart the terminal.
 
 ## First use
 
@@ -66,6 +71,10 @@ pipx upgrade ytap
 pipx uninstall ytap
 ```
 
+With uv, use `uv tool upgrade ytap` and `uv tool uninstall ytap` instead.
+Keep Ytap up to date: it relies on yt-dlp, and YouTube changes often break
+older versions.
+
 ## Development
 
 Install from a clone in editable mode and run the test suite:
@@ -83,6 +92,7 @@ python -m unittest discover -s tests -v
 On other Linux distributions, install Python, pip, Git, and mpv or VLC using the
 distribution's package manager, then use a virtual environment as above. Ytap's
 Python package does not install the external audio player.
+
 
 The automated tests cover packaging commands, configuration, simulated YouTube
 API responses, and missing optional programs on Linux and Windows. Audio playback
