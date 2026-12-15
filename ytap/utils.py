@@ -63,9 +63,13 @@ def search_youtube(query, search_type="video", event_type=None):
             ]
         except requests.exceptions.RequestException as error:
             last_error = error
-            if attempt < 2:
+            status = getattr(error.response, "status_code", None)
+            retryable = status is None or status >= 500
+            if retryable and attempt < 2:
                 time.sleep(1 + attempt)
-    print(f"Error connecting to YouTube API: {last_error}")
+                continue
+        break
+        print(f"Error connecting to YouTube API: {last_error}")
     return []
 
 
@@ -1303,9 +1307,12 @@ def play_playlist(playlist_id, loop=False):
     if _read_text_line("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
         return
 
-    for video_id, title in videos:
-        print(f"Now Playing: {title}")
-        play_audio(video_id, title, loop=loop)
+    while True:
+        for video_id, title in videos:
+            print(f"Now Playing: {title}")
+            play_audio(video_id, title, loop=False)
+        if not loop:
+            break
 
 
 def show_menu():
