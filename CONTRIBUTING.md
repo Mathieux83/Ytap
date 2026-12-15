@@ -1,0 +1,50 @@
+# Contributing to Ytap
+
+Thanks for wanting to contribute! Ytap is a terminal YouTube audio player for Linux and Windows.
+
+## Setup
+
+```bash
+git clone https://github.com/Mathieux83/Ytap.git
+cd Ytap
+python -m venv .venv
+# Linux/macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .venv\Scripts\Activate.ps1
+python -m pip install -e .[dev]
+```
+
+## Linting and formatting
+
+Ytap uses [Ruff](https://docs.astral.sh/ruff/) for linting and formatting:
+
+```bash
+# Check for lint issues
+python -m ruff check ytap/ tests/
+
+# Check formatting
+python -m ruff format --check ytap/ tests/
+
+# Auto-fix lint issues and apply formatting
+python -m ruff check --fix ytap/ tests/
+python -m ruff format ytap/ tests/
+```
+
+## Running tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## Submitting changes
+
+1. Fork the repository and create a branch from `main`.
+2. Make your changes.
+3. Run `ruff check`, `ruff format --check`, and the test suite.
+4. Open a pull request describing what you changed and why.
+
+## Releasing
+
+Releases are triggered by pushing a tag matching `v*` (e.g. `v3.2.0`).
+GitHub Actions builds the wheel and publishes it to PyPI using the `PYPI_TOKEN` secret.

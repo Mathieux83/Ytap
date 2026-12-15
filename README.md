@@ -4,6 +4,15 @@ Ytap is a cross-platform terminal application for searching YouTube and playing
 audio with mpv or VLC. It supports Linux and Windows. `fzf` is optional; without
 it, Ytap uses numbered menus.
 
+Features:
+
+- Search YouTube videos and playlists from the terminal.
+- Silent, windowless playback: no player window ever opens, everything is
+  displayed and controlled in the terminal (progress bar, pause, seek, volume).
+- Works with mpv (JSON IPC) or VLC (HTTP interface), with automatic fallback
+  between them.
+- Ctrl+C quits Ytap from anywhere: menus, prompts and playback.
+
 ## Prerequisites
 
 ### Linux
@@ -66,13 +75,47 @@ The key is stored in the operating system's user configuration directory using
 configuration directory on Windows). Alternatively, set `YTAP_API_KEY` in the
 environment; this takes precedence over the saved key.
 
+> **Note for Windows:** the API key is stored in plain text in your user
+> configuration directory. There is no filesystem permission equivalent to
+> `chmod 600` on Windows, so treat the key like a password and do not share
+> your Ytap configuration directory.
+
+## Direct CLI usage
+
+You can bypass the interactive menus and search/play directly from the command
+line:
+
+```console
+# Search for a video and play the first result
+ytap --query "never gonna give you up"
+
+# Play a playlist immediately
+ytap --playlist PLxxxxxxxxxxxxxxxx
+
+# Force a specific player
+ytap --query "song name" --player mpv
+ytap --query "song name" --player vlc
+
+# Loop the current track or playlist indefinitely
+ytap --query "song name" --loop
+ytap --playlist PLxxxxxxxxxxxxxxxx --loop
+
+# Combine options
+ytap --query "song name" --player vlc --loop
+```
+
+Run `ytap --help` for the full list of options.
+
 ## Playback controls
 
-Playback is silent and fully terminal-based with both players (mpv is driven
-through its JSON IPC, VLC through its HTTP interface; on Windows VLC is tried
-first, elsewhere mpv first, each falling back to the other). Set
-`YTAP_PLAYER=mpv` or `YTAP_PLAYER=vlc` to force one player. Ytap shows the
-progress bar and handles these keys during playback:
+Playback is silent and fully terminal-based with both players: mpv is driven
+through its JSON IPC and VLC through its HTTP interface, so no player window
+or console ever opens. On Windows VLC is tried first, elsewhere mpv first;
+if the first player fails, Ytap falls back to the other. When several mpv
+binaries are on `PATH`, each is tried until one answers its IPC interface.
+Set `YTAP_PLAYER=mpv` or `YTAP_PLAYER=vlc` to force one player.
+
+Ytap shows the progress bar and handles these keys during playback:
 
 | Key | Action |
 | --- | --- |
@@ -82,6 +125,11 @@ progress bar and handles these keys during playback:
 | Down / Up | Seek -60s / +60s |
 | 9 / 0 | Volume down / up |
 | m | Mute |
+| Ctrl+C | Quit Ytap |
+
+Ctrl+C also quits from the menus and prompts (including inside `fzf`); use
+`q` during playback to return to the menu instead. The in-app Help screen
+(menu option 3) lists the same controls.
 
 ## Update and uninstall
 
@@ -111,7 +159,6 @@ python -m unittest discover -s tests -v
 On other Linux distributions, install Python, pip, Git, and mpv or VLC using the
 distribution's package manager, then use a virtual environment as above. Ytap's
 Python package does not install the external audio player.
-
 
 The automated tests cover packaging commands, configuration, simulated YouTube
 API responses, and missing optional programs on Linux and Windows. Audio playback
