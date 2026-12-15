@@ -104,9 +104,15 @@ class UtilsTests(unittest.TestCase):
         # Scoop puts a mpv.exe launcher in its shims folder; the real
         # mpv.com is next to the binary named in the .shim file.
         shim_contents = 'path = "C:/scoop/apps/mpv/current/mpv.exe"\n'
+        # Mirror the exact path strings the code builds (splitext for
+        # the .shim file, join/dirname for the sibling) so the test
+        # holds on Windows path semantics too.
         existing = {
-            os.path.join("C:/scoop/shims", "mpv.shim"),
-            os.path.join("C:/scoop/apps/mpv/current", "mpv.com"),
+            os.path.splitext("C:/scoop/shims/mpv.exe")[0] + ".shim",
+            os.path.join(
+                os.path.dirname("C:/scoop/apps/mpv/current/mpv.exe"),
+                "mpv.com",
+            ),
         }
         with patch("ytap.utils.os.name", "nt"), patch(
             "ytap.utils.shutil.which",
