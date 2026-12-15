@@ -55,6 +55,20 @@ def search_youtube(query, search_type="video", event_type=None):
         return []
 
 
+def _read_line(prompt):
+    """input() that also honors Ctrl+C delivered as a raw \\x03 char.
+
+    In ConPTY terminals (VS Code), Ctrl+C at an input() prompt can
+    arrive as a literal ETX character instead of raising
+    KeyboardInterrupt, which used to fall through to "Invalid option"
+    instead of quitting.
+    """
+    raw = input(prompt)
+    if "\x03" in raw:
+        raise KeyboardInterrupt
+    return raw
+
+
 def _selected_value(option):
     _, separator, identifier = option.rpartition(" (")
     if separator and identifier.endswith(")"):
@@ -80,7 +94,7 @@ def select_option(options, prompt):
     for index, option in enumerate(options_list, 1):
         print(f"{index}. {option}")
     try:
-        choice = int(input(f"{prompt} (1-{len(options_list)}): "))
+        choice = int(_read_line(f"{prompt} (1-{len(options_list)}): "))
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1227,7 +1241,7 @@ def play_playlist(playlist_id):
     print("Videos in the playlist:")
     for _, title in videos:
         print(title)
-    if input("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
+    if _read_line("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
         return
 
     for video_id, title in videos:
@@ -1254,7 +1268,7 @@ def show_menu():
     for number, label in menu_options.items():
         print(f"{number}. {label}")
     try:
-        choice = int(input("Select an option (1-4): "))
+        choice = int(_read_line("Select an option (1-4): "))
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1284,7 +1298,7 @@ Playback is silent and fully terminal-based (mpv or VLC):
   Ctrl+C       Quit Ytap
 """
     )
-    input("Press Enter to continue...")
+    _read_line("Press Enter to continue...")
     console.clear()
 
 
@@ -1308,4 +1322,4 @@ def get_search_query():
         if result.stdout:
             return result.stdout.splitlines()[0].strip()
         return ""
-    return input("Enter search query: ").strip()
+    return _read_line("Enter search query: ").strip()

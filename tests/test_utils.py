@@ -359,6 +359,19 @@ class UtilsTests(unittest.TestCase):
         play_mpv.assert_called_once()
         play_vlc.assert_called_once()
 
+    @patch("builtins.input", return_value="\x03")
+    @patch("ytap.utils.shutil.which", return_value=None)
+    def test_ctrl_c_char_at_menu_quits(self, _which, _input):
+        # ConPTY terminals can deliver Ctrl+C as a raw ETX char at an
+        # input() prompt instead of raising KeyboardInterrupt.
+        with self.assertRaises(KeyboardInterrupt):
+            utils.show_menu()
+
+    @patch("builtins.input", return_value="2")
+    @patch("ytap.utils.shutil.which", return_value=None)
+    def test_menu_accepts_number(self, _which, _input):
+        self.assertEqual(utils.show_menu(), "2")
+
     def test_win_key_from_record(self):
         self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")
         self.assertEqual(utils._win_key_from_record(0x27, "", True), "RIGHT")

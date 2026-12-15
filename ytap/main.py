@@ -84,15 +84,15 @@ def main(argv=None):
     parser.add_argument("command", nargs="?", choices=("configure",))
     args = parser.parse_args(argv)
 
-    if args.command == "configure":
-        _configure()
-        return
-    if not load_api_key():
-        print("No YouTube API key configured. Run 'ytap configure' to set it up.")
-        return
     try:
+        if args.command == "configure":
+            _configure()
+            return
+        if not load_api_key():
+            print("No YouTube API key configured. Run 'ytap configure' to set it up.")
+            return
         _run_player()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         print("\nExiting the application...")
 
 
