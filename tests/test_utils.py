@@ -65,6 +65,10 @@ class UtilsTests(unittest.TestCase):
         self.assertIn("--no-video", command)
         self.assertIn("--force-window=no", command)
         self.assertIn("--no-audio-display", command)
+        self.assertIn("--term-osd=force", command)
+        self.assertTrue(
+            any(arg.startswith("--term-status-msg=A:") for arg in command)
+        )
         # mpv's Windows pseudo-gui mode sets terminal=no (no status line
         # with playback time); cplayer mode + terminal=yes keep the
         # terminal status line visible like on the main branch.

@@ -160,6 +160,8 @@ def play_audio_with_mpv(video_id, title, loop=False):
         "--no-video",
         "--force-window=no",
         "--no-audio-display",
+        "--term-osd=force",
+        "--term-status-msg=A: ${playback-time} / ${duration} (${percent-pos}%)",
         "--cache=yes",
         "--cache-secs=3",
         f"--term-playing-msg=Now Playing: {title}",
