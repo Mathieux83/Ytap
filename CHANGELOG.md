@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.1] - 2026-12-15
+
+### Changed
+
+- README: `pip install ytap` is now the primary installation method
+  (pipx and uv remain documented as alternatives). Documentation-only
+  release so the PyPI project page shows the updated README; no code changes.
+
 ## [3.2.0] - 2026-12-15
 
 ### Added
