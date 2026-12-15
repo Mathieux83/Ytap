@@ -1,3 +1,74 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytap"
+version = "3.2.0"
+description = "Search YouTube and play audio from the terminal with mpv or VLC"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Mathieux83" }]
+keywords = ["youtube", "cli", "audio", "mpv", "vlc", "yt-dlp", "music-player"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Sound/Audio :: Players",
+]
+dependencies = [
+    "requests>=2.32",
+    "yt-dlp>=2026.12.12",
+    "platformdirs>=4.2",
+    "rich>=15.0.0",
+]
+
+[project.scripts]
+ytap = "ytap.main:main"
+
+[project.optional-dependencies]
+dev = ["ruff>=0.17.7"]
+
+[project.urls]
+Homepage = "https://github.com/Mathieux83/Ytap"
+Repository = "https://github.com/Mathieux83/Ytap"
+Issues = "https://github.com/Mathieux83/Ytap/issues"
+
+[tool.setuptools.packages.find]
+include = ["ytap*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "B",   # flake8-bugbear
+    "I",   # isort (import sorting)
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by formatter)
+    "B008",  # function calls in default argument (mutable defaults) - handled by reviewer
+    "UP037", # PEP 585 deprecated - keep for now
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ytap"]
+
+[tool.ruff.format]
+preview = true
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+]

@@ -4,22 +4,31 @@ Ytap is a cross-platform terminal application for searching YouTube and playing
 audio with mpv or VLC. It supports Linux and Windows. `fzf` is optional; without
 it, Ytap uses numbered menus.
 
+Features:
+
+- Search YouTube videos and playlists from the terminal.
+- Silent, windowless playback: no player window ever opens, everything is
+  displayed and controlled in the terminal (progress bar, pause, seek, volume).
+- Works with mpv (JSON IPC) or VLC (HTTP interface), with automatic fallback
+  between them.
+- Ctrl+C quits Ytap from anywhere: menus, prompts and playback.
+
 ## Prerequisites
 
 ### Linux
 
-Install Python 3.10 or newer, pipx, Git, and either mpv or VLC using your
+Install Python 3.11 or newer, pipx, and either mpv or VLC using your
 distribution's package manager. For example:
 
 ```bash
 # Arch Linux
-sudo pacman -S python python-pipx git mpv
+sudo pacman -S python python-pipx mpv
 
 # Debian / Ubuntu
-sudo apt install python3 python3-pipx git mpv
+sudo apt install python3 python3-pipx mpv
 
 # Fedora
-sudo dnf install python3-pipx git mpv
+sudo dnf install python3-pipx mpv
 ```
 
 VLC can be installed instead of mpv. Install `fzf` if you want its interactive
@@ -27,7 +36,7 @@ selection interface; it is not required.
 
 ### Windows
 
-Install Python 3.10 or newer, Git, and pipx. Install either mpv or VLC separately.
+Install Python 3.11 or newer and pipx. Install either mpv or VLC separately.
 Make sure the player's executable is on `PATH`. For VLC installed in a
 non-standard location, set `YTAP_VLC_PATH` to the executable path.
 
@@ -37,12 +46,19 @@ After installing the prerequisites, the Ytap installation command is the same
 on Linux and Windows:
 
 ```console
-pipx install git+https://github.com/Mathieux83/Ytap.git
+pipx install ytap
 ```
 
-The Git URL installation requires Git. Once installed, pipx makes `ytap`
-available as a terminal command. If the command is not found after installing
-pipx, run `pipx ensurepath` and restart the terminal.
+Alternatively, with [uv](https://docs.astral.sh/uv/):
+
+```console
+uv tool install ytap
+```
+
+Once installed, `ytap` is available as a terminal command. If the command is
+not found after installing pipx, run `pipx ensurepath` and restart the terminal.
+As a fallback, `python -m ytap` runs the same command (for example when a pip
+installation put `ytap.exe` in a Scripts directory that is not on `PATH`).
 
 ## First use
 
@@ -59,12 +75,72 @@ The key is stored in the operating system's user configuration directory using
 configuration directory on Windows). Alternatively, set `YTAP_API_KEY` in the
 environment; this takes precedence over the saved key.
 
+> **Note for Windows:** the API key is stored in plain text in your user
+> configuration directory. There is no filesystem permission equivalent to
+> `chmod 600` on Windows, so treat the key like a password and do not share
+> your Ytap configuration directory.
+
+## Direct CLI usage
+
+You can bypass the interactive menus and search/play directly from the command
+line:
+
+```console
+# Search for a video and play the first result
+ytap --query "never gonna give you up"
+
+# Play a playlist immediately
+ytap --playlist PLxxxxxxxxxxxxxxxx
+
+# Force a specific player
+ytap --query "song name" --player mpv
+ytap --query "song name" --player vlc
+
+# Loop the current track or playlist indefinitely
+ytap --query "song name" --loop
+ytap --playlist PLxxxxxxxxxxxxxxxx --loop
+
+# Combine options
+ytap --query "song name" --player vlc --loop
+```
+
+Run `ytap --help` for the full list of options.
+
+## Playback controls
+
+Playback is silent and fully terminal-based with both players: mpv is driven
+through its JSON IPC and VLC through its HTTP interface, so no player window
+or console ever opens. On Windows VLC is tried first, elsewhere mpv first;
+if the first player fails, Ytap falls back to the other. When several mpv
+binaries are on `PATH`, each is tried until one answers its IPC interface.
+Set `YTAP_PLAYER=mpv` or `YTAP_PLAYER=vlc` to force one player.
+
+Ytap shows the progress bar and handles these keys during playback:
+
+| Key | Action |
+| --- | --- |
+| Space / p | Pause or resume |
+| q | Stop and back to the menu |
+| Left / Right | Seek -5s / +5s |
+| Down / Up | Seek -60s / +60s |
+| 9 / 0 | Volume down / up |
+| m | Mute |
+| Ctrl+C | Quit Ytap |
+
+Ctrl+C also quits from the menus and prompts (including inside `fzf`); use
+`q` during playback to return to the menu instead. The in-app Help screen
+(menu option 3) lists the same controls.
+
 ## Update and uninstall
 
 ```console
 pipx upgrade ytap
 pipx uninstall ytap
 ```
+
+With uv, use `uv tool upgrade ytap` and `uv tool uninstall ytap` instead.
+Keep Ytap up to date: it relies on yt-dlp, and YouTube changes often break
+older versions.
 
 ## Development
 
