@@ -85,7 +85,9 @@ def _run_player():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Search YouTube and play audio.")
+    parser = argparse.ArgumentParser(
+        prog="ytap", description="Search YouTube and play audio."
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("command", nargs="?", choices=("configure",))
     args = parser.parse_args(argv)

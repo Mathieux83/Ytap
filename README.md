@@ -48,6 +48,8 @@ uv tool install ytap
 
 Once installed, `ytap` is available as a terminal command. If the command is
 not found after installing pipx, run `pipx ensurepath` and restart the terminal.
+As a fallback, `python -m ytap` runs the same command (for example when a pip
+installation put `ytap.exe` in a Scripts directory that is not on `PATH`).
 
 ## First use
 
