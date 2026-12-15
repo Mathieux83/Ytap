@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import queue
@@ -44,7 +45,7 @@ def search_youtube(query, search_type="video", event_type=None):
         items = response.json().get("items", [])
         id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
         return [
-            (item["id"][id_key], item["snippet"]["title"])
+            (item["id"][id_key], html.unescape(item["snippet"]["title"]))
             for item in items
             if id_key in item.get("id", {})
         ]
@@ -532,6 +533,7 @@ def play_audio_with_mpv(video_id, title, loop=False):
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            **_no_window_kwargs(),
         )
     except OSError as error:
         print(f"An error occurred while starting mpv: {error}")
@@ -555,8 +557,29 @@ def play_audio_with_mpv(video_id, title, loop=False):
 # --- VLC driver (RC interface) --------------------------------------------
 
 
-def _build_vlc_command(vlc_path, video_url, loop=False):
-    command = [vlc_path, "-I", "rc", "--no-video", "--play-and-exit"]
+def _free_tcp_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _build_vlc_command(vlc_path, video_url, rc_port, loop=False):
+    # Dummy main interface + RC as an extra interface on a loopback
+    # TCP port. Plain "-I rc" makes Windows vlc.exe allocate its own
+    # console window and read keys from there, ignoring inherited
+    # pipes; the dummy interface allocates nothing and the RC socket
+    # behaves the same on every platform.
+    command = [
+        vlc_path,
+        "-I",
+        "dummy",
+        "--extraintf",
+        "rc",
+        "--rc-host",
+        f"127.0.0.1:{rc_port}",
+        "--no-video",
+        "--play-and-exit",
+    ]
     if loop:
         command.append("--repeat")
     command.append(video_url)
@@ -564,33 +587,58 @@ def _build_vlc_command(vlc_path, video_url, loop=False):
 
 
 def _parse_rc_int(line):
-    """Last integer of a VLC RC response line (prompt-prefixed), or None."""
-    if not line.startswith(">"):
-        return None
-    numbers = re.findall(r"-?\d+", line)
-    return int(numbers[-1]) if numbers else None
+    """Integer of a VLC RC response line, or None.
+
+    Responses arrive as a bare integer line (TCP) or prompt-prefixed
+    ("> 30"); banner text and prompts are not integers.
+    """
+    text = re.sub(r"^[>\s]+", "", line.strip())
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    match = re.search(r"audio volume: (-?\d+)", text)
+    return int(match.group(1)) if match else None
 
 
 class _VlcDriver:
-    """VLC RC interface client over the player's stdin/stdout pipes."""
+    """VLC RC interface client over a loopback TCP socket."""
 
-    def __init__(self, process):
+    def __init__(self, process, rc_port):
         self._process = process
         self._lines = queue.Queue()
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
-        self._reader.start()
         self._duration = None
         self._position = 0
         self._paused = False
         self._saved_volume = None
         self._last_position = 0
         self._last_change = time.monotonic()
+        self._stream = self._connect(rc_port)
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
         self._wait_for_banner()
+
+    def _connect(self, rc_port, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        last_error = None
+        while time.monotonic() < deadline:
+            if self._process.poll() is not None:
+                break
+            try:
+                sock = socket.create_connection(
+                    ("127.0.0.1", rc_port), timeout=1
+                )
+                # create_connection leaves the socket in timeout mode;
+                # the reader thread needs blocking reads.
+                sock.settimeout(None)
+                return sock.makefile("rwb", buffering=0)
+            except OSError as error:
+                last_error = error
+                time.sleep(0.05)
+        raise OSError(f"could not connect to VLC RC: {last_error}")
 
     def _read_loop(self):
         try:
-            for line in self._process.stdout:
-                self._lines.put(line.rstrip("\n"))
+            for line in self._stream:
+                self._lines.put(line.decode("utf-8", "ignore").rstrip("\r\n"))
         except (OSError, ValueError):
             pass
 
@@ -608,8 +656,8 @@ class _VlcDriver:
 
     def _send(self, command):
         try:
-            self._process.stdin.write(command + "\n")
-            self._process.stdin.flush()
+            self._stream.write((command + "\n").encode("utf-8"))
+            self._stream.flush()
         except (OSError, ValueError):
             pass
 
@@ -681,14 +729,22 @@ class _VlcDriver:
             self._saved_volume = None
 
     def quit(self):
-        self._send("quit")
+        # RC "quit" only closes the RC session over TCP; "shutdown"
+        # exits VLC itself.
+        self._send("shutdown")
 
     def close(self):
-        for stream in (self._process.stdin, self._process.stdout):
-            try:
-                stream.close()
-            except (OSError, ValueError):
-                pass
+        try:
+            self._stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _no_window_kwargs():
+    """Popen kwargs keeping Windows players from opening a console."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
 
 
 def play_audio_with_vlc(video_id, title, loop=False):
@@ -702,21 +758,24 @@ def play_audio_with_vlc(video_id, title, loop=False):
         print(f"Failed to get an audio URL for {video_id} ({title}).")
         return False
 
-    command = _build_vlc_command(vlc_path, video_url, loop=loop)
+    rc_port = _free_tcp_port()
+    command = _build_vlc_command(vlc_path, video_url, rc_port, loop=loop)
     try:
         process = subprocess.Popen(
             command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
+            **_no_window_kwargs(),
         )
     except OSError as error:
         print(f"An error occurred while starting VLC: {error}")
         return False
 
-    driver = _VlcDriver(process)
+    try:
+        driver = _VlcDriver(process, rc_port)
+    except OSError:
+        driver = None
     return _drive_playback(process, driver, "VLC")
 
 
@@ -767,7 +826,10 @@ def play_playlist(playlist_id):
         return
 
     videos = [
-        (item["snippet"]["resourceId"]["videoId"], item["snippet"]["title"])
+        (
+            item["snippet"]["resourceId"]["videoId"],
+            html.unescape(item["snippet"]["title"]),
+        )
         for item in items
         if item.get("snippet", {}).get("resourceId", {}).get("videoId")
     ]

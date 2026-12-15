@@ -72,12 +72,18 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual(command[-1], "https://audio.example/stream")
 
     def test_vlc_command_uses_silent_rc_interface(self):
-        # VLC must stay silent too: RC interface, no GUI window, Ytap
-        # renders the progress and forwards the keys.
+        # VLC must stay silent too: dummy interface (plain "-I rc"
+        # makes Windows vlc.exe allocate its own console window) with
+        # RC on a loopback TCP port; Ytap renders the progress and
+        # forwards the keys.
         command = utils._build_vlc_command(
-            "/usr/bin/vlc", "https://audio.example/stream", loop=True
+            "/usr/bin/vlc", "https://audio.example/stream", 42123, loop=True
         )
-        self.assertEqual(command[:3], ["/usr/bin/vlc", "-I", "rc"])
+        self.assertEqual(command[:3], ["/usr/bin/vlc", "-I", "dummy"])
+        self.assertIn("--extraintf", command)
+        self.assertIn("rc", command)
+        self.assertIn("--rc-host", command)
+        self.assertIn("127.0.0.1:42123", command)
         self.assertIn("--no-video", command)
         self.assertIn("--play-and-exit", command)
         self.assertIn("--repeat", command)
@@ -90,10 +96,13 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual(utils._format_time(None), "--:--")
 
     def test_rc_int_parsing(self):
+        self.assertEqual(utils._parse_rc_int("30"), 30)
         self.assertEqual(utils._parse_rc_int("> 30"), 30)
         self.assertEqual(utils._parse_rc_int("> > 5"), 5)
+        self.assertEqual(utils._parse_rc_int("( audio volume: 26 )"), 26)
         self.assertIsNone(utils._parse_rc_int("VLC media player 3.0.20"))
-        self.assertIsNone(utils._parse_rc_int("> Shutting down."))
+        self.assertIsNone(utils._parse_rc_int("> "))
+        self.assertIsNone(utils._parse_rc_int("Bye-bye!"))
 
     def test_dispatch_key_forwards_to_driver(self):
         driver = Mock()
@@ -167,19 +176,22 @@ class UtilsTests(unittest.TestCase):
 
     @patch("ytap.utils._run_playback_ui")
     @patch("ytap.utils._VlcDriver")
+    @patch("ytap.utils._free_tcp_port", return_value=42123)
     @patch("ytap.utils.subprocess.Popen")
     @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
-    def test_vlc_playback_uses_rc_pipes(
-        self, _vlc_path, _url, popen, driver_cls, run_ui
+    def test_vlc_playback_uses_rc_socket(
+        self, _vlc_path, _url, popen, _port, driver_cls, run_ui
     ):
         process = Mock(returncode=0)
         popen.return_value = process
         self.assertTrue(utils.play_audio_with_vlc("video-id", "A song"))
-        self.assertEqual(popen.call_args.kwargs["stdin"], utils.subprocess.PIPE)
-        self.assertEqual(popen.call_args.kwargs["stdout"], utils.subprocess.PIPE)
+        # VLC gets no console at all: control goes through the RC
+        # socket, so Windows cannot spawn a VLC console window.
+        self.assertEqual(popen.call_args.kwargs["stdin"], utils.subprocess.DEVNULL)
+        self.assertEqual(popen.call_args.kwargs["stdout"], utils.subprocess.DEVNULL)
         self.assertEqual(popen.call_args.kwargs["stderr"], utils.subprocess.DEVNULL)
-        driver_cls.assert_called_once_with(process)
+        driver_cls.assert_called_once_with(process, 42123)
         run_ui.assert_called_once()
 
     def test_windows_prefers_console_mpv_com_over_gui_mpv_exe(self):
