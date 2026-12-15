@@ -137,6 +137,8 @@ def play_audio_with_mpv(video_id, title, loop=False):
     command = [
         mpv_path,
         "--no-video",
+        "--force-window=no",
+        "--no-audio-display",
         "--cache=yes",
         "--cache-secs=3",
         f"--term-playing-msg=Now Playing: {title}",

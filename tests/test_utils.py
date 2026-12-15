@@ -54,6 +54,17 @@ class UtilsTests(unittest.TestCase):
         self.assertIn("mpv is not installed", output.getvalue())
         self.assertIn("VLC is not installed", output.getvalue())
 
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/mpv")
+    def test_mpv_playback_stays_windowless(self, _which, _url, run):
+        run.return_value = Mock(returncode=0)
+        self.assertTrue(utils.play_audio_with_mpv("video-id", "A song"))
+        command = run.call_args.args[0]
+        self.assertIn("--no-video", command)
+        self.assertIn("--force-window=no", command)
+        self.assertIn("--no-audio-display", command)
+
     @patch("ytap.utils.yt_dlp.YoutubeDL")
     def test_video_url_uses_yt_dlp_python_api(self, youtube_dl):
         downloader = youtube_dl.return_value.__enter__.return_value
