@@ -1,3 +1,4 @@
+import os
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -91,7 +92,9 @@ class UtilsTests(unittest.TestCase):
             "ytap.utils.shutil.which",
             side_effect=lambda cmd: "C:/mpv/mpv.exe" if cmd == "mpv" else None,
         ), patch("ytap.utils.os.path.isfile", return_value=True):
-            self.assertEqual(utils.get_mpv_path(), "C:/mpv/mpv.com")
+            self.assertEqual(
+                utils.get_mpv_path(), os.path.join("C:/mpv", "mpv.com")
+            )
 
     @patch("ytap.utils.yt_dlp.YoutubeDL")
     def test_video_url_uses_yt_dlp_python_api(self, youtube_dl):
