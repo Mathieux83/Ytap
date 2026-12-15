@@ -33,6 +33,9 @@ dependencies = [
 [project.scripts]
 ytap = "ytap.main:main"
 
+[project.optional-dependencies]
+dev = ["ruff>=0.17.7"]
+
 [project.urls]
 Homepage = "https://github.com/Mathieux83/Ytap"
 Repository = "https://github.com/Mathieux83/Ytap"
@@ -40,3 +43,32 @@ Issues = "https://github.com/Mathieux83/Ytap/issues"
 
 [tool.setuptools.packages.find]
 include = ["ytap*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "B",   # flake8-bugbear
+    "I",   # isort (import sorting)
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by formatter)
+    "B008",  # function calls in default argument (mutable defaults) - handled by reviewer
+    "UP037", # PEP 585 deprecated - keep for now
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ytap"]
+
+[tool.ruff.format]
+preview = true
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+]
