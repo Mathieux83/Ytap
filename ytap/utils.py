@@ -94,8 +94,27 @@ def get_video_url(video_id):
         return ""
 
 
+def get_mpv_path():
+    if os.name == "nt":
+        # mpv.exe is a GUI-subsystem binary: launched from a terminal it
+        # does not attach to the console, so the status line (playback
+        # time, progress) never shows and keyboard controls are dead.
+        # mpv.com is the console-subsystem launcher for the same player
+        # and keeps terminal output and input working.
+        console_mpv = shutil.which("mpv.com")
+        if console_mpv:
+            return console_mpv
+        mpv_path = shutil.which("mpv")
+        if mpv_path:
+            sibling = os.path.join(os.path.dirname(mpv_path), "mpv.com")
+            if os.path.isfile(sibling):
+                return sibling
+        return mpv_path
+    return shutil.which("mpv")
+
+
 def is_mpv_installed():
-    return shutil.which("mpv") is not None
+    return get_mpv_path() is not None
 
 
 def get_vlc_path():
@@ -125,7 +144,7 @@ def is_vlc_installed():
 
 
 def play_audio_with_mpv(video_id, title, loop=False):
-    mpv_path = shutil.which("mpv")
+    mpv_path = get_mpv_path()
     if not mpv_path:
         print("mpv is not installed or is not available on PATH.")
         return False

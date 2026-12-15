@@ -77,6 +77,22 @@ class UtilsTests(unittest.TestCase):
         self.assertNotIn("stdout", run.call_args.kwargs)
         self.assertNotIn("stderr", run.call_args.kwargs)
 
+    def test_windows_prefers_console_mpv_com_over_gui_mpv_exe(self):
+        # mpv.exe (GUI subsystem) never attaches to the console: no
+        # status line, dead keyboard controls. mpv.com must win.
+        paths = {"mpv.com": "C:/mpv/mpv.com", "mpv": "C:/mpv/mpv.exe"}
+        with patch("ytap.utils.os.name", "nt"), patch(
+            "ytap.utils.shutil.which", side_effect=paths.get
+        ):
+            self.assertEqual(utils.get_mpv_path(), "C:/mpv/mpv.com")
+
+    def test_windows_falls_back_to_sibling_mpv_com(self):
+        with patch("ytap.utils.os.name", "nt"), patch(
+            "ytap.utils.shutil.which",
+            side_effect=lambda cmd: "C:/mpv/mpv.exe" if cmd == "mpv" else None,
+        ), patch("ytap.utils.os.path.isfile", return_value=True):
+            self.assertEqual(utils.get_mpv_path(), "C:/mpv/mpv.com")
+
     @patch("ytap.utils.yt_dlp.YoutubeDL")
     def test_video_url_uses_yt_dlp_python_api(self, youtube_dl):
         downloader = youtube_dl.return_value.__enter__.return_value
