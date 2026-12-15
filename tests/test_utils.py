@@ -55,32 +55,132 @@ class UtilsTests(unittest.TestCase):
         self.assertIn("mpv is not installed", output.getvalue())
         self.assertIn("VLC is not installed", output.getvalue())
 
-    @patch("ytap.utils.subprocess.run")
-    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
-    @patch("ytap.utils.shutil.which", return_value="/usr/bin/mpv")
-    def test_mpv_playback_stays_windowless(self, _which, _url, run):
-        run.return_value = Mock(returncode=0)
-        self.assertTrue(utils.play_audio_with_mpv("video-id", "A song"))
-        command = run.call_args.args[0]
+    def test_mpv_command_is_windowless_and_ipc_driven(self):
+        # Ytap drives mpv through its JSON IPC and renders the
+        # progress itself: mpv's own terminal output is unreliable on
+        # Windows (mpv.exe does not attach to the console without
+        # mpv.com), which left the playback time invisible and the
+        # keyboard dead.
+        command = utils._build_mpv_command(
+            "/usr/bin/mpv", "/tmp/ytap.sock", "https://audio.example/stream"
+        )
         self.assertIn("--no-video", command)
         self.assertIn("--force-window=no", command)
         self.assertIn("--no-audio-display", command)
-        self.assertIn("--term-osd=force", command)
-        self.assertTrue(
-            any(arg.startswith("--term-status-msg=A:") for arg in command)
+        self.assertIn("--terminal=no", command)
+        self.assertIn("--input-ipc-server=/tmp/ytap.sock", command)
+        self.assertEqual(command[-1], "https://audio.example/stream")
+
+    def test_vlc_command_uses_silent_rc_interface(self):
+        # VLC must stay silent too: RC interface, no GUI window, Ytap
+        # renders the progress and forwards the keys.
+        command = utils._build_vlc_command(
+            "/usr/bin/vlc", "https://audio.example/stream", loop=True
         )
-        # mpv's Windows pseudo-gui mode sets terminal=no (no status line
-        # with playback time); cplayer mode + terminal=yes keep the
-        # terminal status line visible like on the main branch.
-        self.assertIn("--player-operation-mode=cplayer", command)
-        self.assertIn("--terminal=yes", command)
-        self.assertTrue(
-            any(arg.startswith("--term-playing-msg=") for arg in command)
+        self.assertEqual(command[:3], ["/usr/bin/vlc", "-I", "rc"])
+        self.assertIn("--no-video", command)
+        self.assertIn("--play-and-exit", command)
+        self.assertIn("--repeat", command)
+        self.assertEqual(command[-1], "https://audio.example/stream")
+
+    def test_format_time(self):
+        self.assertEqual(utils._format_time(12.7), "00:12")
+        self.assertEqual(utils._format_time(225), "03:45")
+        self.assertEqual(utils._format_time(3725), "1:02:05")
+        self.assertEqual(utils._format_time(None), "--:--")
+
+    def test_rc_int_parsing(self):
+        self.assertEqual(utils._parse_rc_int("> 30"), 30)
+        self.assertEqual(utils._parse_rc_int("> > 5"), 5)
+        self.assertIsNone(utils._parse_rc_int("VLC media player 3.0.20"))
+        self.assertIsNone(utils._parse_rc_int("> Shutting down."))
+
+    def test_dispatch_key_forwards_to_driver(self):
+        driver = Mock()
+        self.assertFalse(utils._dispatch_key(driver, " "))
+        driver.toggle_pause.assert_called_once()
+        self.assertFalse(utils._dispatch_key(driver, "RIGHT"))
+        driver.seek.assert_called_once_with(5)
+        self.assertFalse(utils._dispatch_key(driver, "9"))
+        driver.volume.assert_called_once_with(-1)
+        self.assertTrue(utils._dispatch_key(driver, "q"))
+        driver.quit.assert_called_once()
+        self.assertFalse(utils._dispatch_key(driver, "x"))
+
+    def test_playback_ui_renders_and_forwards_keys(self):
+        from rich.console import Console
+
+        class FakeDriver:
+            def __init__(self):
+                self.calls = []
+                self._ended = False
+
+            def poll_state(self):
+                return utils._PlaybackState(12.0, 225.0, False, self._ended)
+
+            def toggle_pause(self):
+                self.calls.append("pause")
+
+            def quit(self):
+                self.calls.append("quit")
+                self._ended = True
+
+            def seek(self, seconds):
+                self.calls.append(("seek", seconds))
+
+            def volume(self, steps):
+                self.calls.append(("volume", steps))
+
+            def toggle_mute(self):
+                self.calls.append("mute")
+
+            def close(self):
+                pass
+
+        driver = FakeDriver()
+        keys = iter([" ", "q"])
+        out = StringIO()
+        console = Console(file=out, force_terminal=True, width=100)
+        utils._run_playback_ui(
+            driver, read_key=lambda: next(keys, None), console=console
         )
-        # The terminal must stay inherited so mpv can print its status.
-        self.assertNotIn("capture_output", run.call_args.kwargs)
-        self.assertNotIn("stdout", run.call_args.kwargs)
-        self.assertNotIn("stderr", run.call_args.kwargs)
+        self.assertEqual(driver.calls, ["pause", "quit"])
+        self.assertIn("Space pause", out.getvalue())
+
+    @patch("ytap.utils._run_playback_ui")
+    @patch("ytap.utils._MpvDriver")
+    @patch("ytap.utils.subprocess.Popen")
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/mpv")
+    def test_mpv_playback_detaches_terminal_and_uses_ipc(
+        self, _which, _url, popen, driver_cls, run_ui
+    ):
+        process = Mock(returncode=0)
+        popen.return_value = process
+        self.assertTrue(utils.play_audio_with_mpv("video-id", "A song"))
+        # mpv must not compete for the console: Ytap reads the keys.
+        self.assertEqual(popen.call_args.kwargs["stdin"], utils.subprocess.DEVNULL)
+        self.assertEqual(popen.call_args.kwargs["stdout"], utils.subprocess.DEVNULL)
+        self.assertEqual(popen.call_args.kwargs["stderr"], utils.subprocess.DEVNULL)
+        driver_cls.connect.assert_called_once()
+        run_ui.assert_called_once()
+
+    @patch("ytap.utils._run_playback_ui")
+    @patch("ytap.utils._VlcDriver")
+    @patch("ytap.utils.subprocess.Popen")
+    @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
+    @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
+    def test_vlc_playback_uses_rc_pipes(
+        self, _vlc_path, _url, popen, driver_cls, run_ui
+    ):
+        process = Mock(returncode=0)
+        popen.return_value = process
+        self.assertTrue(utils.play_audio_with_vlc("video-id", "A song"))
+        self.assertEqual(popen.call_args.kwargs["stdin"], utils.subprocess.PIPE)
+        self.assertEqual(popen.call_args.kwargs["stdout"], utils.subprocess.PIPE)
+        self.assertEqual(popen.call_args.kwargs["stderr"], utils.subprocess.DEVNULL)
+        driver_cls.assert_called_once_with(process)
+        run_ui.assert_called_once()
 
     def test_windows_prefers_console_mpv_com_over_gui_mpv_exe(self):
         # mpv.exe (GUI subsystem) never attaches to the console: no

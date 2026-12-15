@@ -66,6 +66,22 @@ The key is stored in the operating system's user configuration directory using
 configuration directory on Windows). Alternatively, set `YTAP_API_KEY` in the
 environment; this takes precedence over the saved key.
 
+## Playback controls
+
+Playback is silent and fully terminal-based with both players (mpv is driven
+through its JSON IPC, VLC through its RC interface; on Windows VLC is tried
+first, elsewhere mpv first, each falling back to the other). Ytap shows the
+progress bar and handles these keys during playback:
+
+| Key | Action |
+| --- | --- |
+| Space / p | Pause or resume |
+| q | Stop and back to the menu |
+| Left / Right | Seek -5s / +5s |
+| Down / Up | Seek -60s / +60s |
+| 9 / 0 | Volume down / up |
+| m | Mute |
+
 ## Update and uninstall
 
 ```console

@@ -90,7 +90,10 @@ def main(argv=None):
     if not load_api_key():
         print("No YouTube API key configured. Run 'ytap configure' to set it up.")
         return
-    _run_player()
+    try:
+        _run_player()
+    except KeyboardInterrupt:
+        print("\nExiting the application...")
 
 
 if __name__ == "__main__":

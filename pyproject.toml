@@ -27,6 +27,7 @@ dependencies = [
     "requests>=2.32",
     "yt-dlp>=2026.12.12",
     "platformdirs>=4.2",
+    "rich>=15.0.0",
 ]
 
 [project.scripts]

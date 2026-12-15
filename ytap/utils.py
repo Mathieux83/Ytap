@@ -1,9 +1,20 @@
+import json
 import os
+import queue
+import re
 import shutil
+import socket
 import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
 
 import requests
 import yt_dlp
+from rich.console import Console
+from rich.progress import BarColumn, Progress, TextColumn
 
 from .config import load_api_key
 
@@ -166,6 +177,343 @@ def is_vlc_installed():
     return get_vlc_path() is not None
 
 
+# --- Terminal playback ---------------------------------------------------
+# Both players run silently (no window, no player-owned terminal output)
+# and Ytap renders the progress itself with rich (the same module
+# anime-sama-cli-api uses) and reads the keys itself. mpv is driven
+# through its JSON IPC, VLC through its RC interface. This keeps the
+# playback UI identical in every terminal: mpv.exe on Windows does not
+# attach to the console without mpv.com (status line invisible, keys
+# dead), and VLC's GUI window is not a terminal UI.
+
+
+def _format_time(seconds):
+    if seconds is None:
+        return "--:--"
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _read_key_windows():
+    import msvcrt
+
+    if not msvcrt.kbhit():
+        return None
+    key = msvcrt.getwch()
+    if key in ("\x00", "\xe0"):
+        code = msvcrt.getwch()
+        return {"H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT"}.get(code)
+    if key == "\x03":
+        raise KeyboardInterrupt
+    return key
+
+
+class _PosixKeyReader:
+    def __init__(self):
+        import termios
+        import tty
+
+        self._termios = termios
+        self._fd = sys.stdin.fileno()
+        self._saved = termios.tcgetattr(self._fd)
+        tty.setcbreak(self._fd)
+
+    def read(self):
+        import select
+
+        ready, _, _ = select.select([sys.stdin], [], [], 0)
+        if not ready:
+            return None
+        key = os.read(self._fd, 1).decode("utf-8", "ignore")
+        if key == "\x03":
+            raise KeyboardInterrupt
+        if key == "\x1b":
+            ready, _, _ = select.select([sys.stdin], [], [], 0.05)
+            if ready:
+                sequence = os.read(self._fd, 2).decode("utf-8", "ignore")
+                return {
+                    "[A": "UP",
+                    "[B": "DOWN",
+                    "[C": "RIGHT",
+                    "[D": "LEFT",
+                }.get(sequence)
+            return None
+        return key
+
+    def close(self):
+        self._termios.tcsetattr(
+            self._fd, self._termios.TCSADRAIN, self._saved
+        )
+
+
+def _make_key_reader():
+    """Return (read_key, close) for interactive terminals, else (None, None)."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None, None
+    if os.name == "nt":
+        return _read_key_windows, lambda: None
+    try:
+        reader = _PosixKeyReader()
+    except Exception:
+        return None, None
+    return reader.read, reader.close
+
+
+def _dispatch_key(driver, key):
+    """Forward one normalized key to a player driver. True means quit."""
+    if key in (" ", "p"):
+        driver.toggle_pause()
+    elif key == "q":
+        driver.quit()
+        return True
+    elif key == "RIGHT":
+        driver.seek(5)
+    elif key == "LEFT":
+        driver.seek(-5)
+    elif key == "UP":
+        driver.seek(60)
+    elif key == "DOWN":
+        driver.seek(-60)
+    elif key == "0":
+        driver.volume(1)
+    elif key == "9":
+        driver.volume(-1)
+    elif key == "m":
+        driver.toggle_mute()
+    return False
+
+
+class _PlaybackState:
+    def __init__(self, position, duration, paused, ended):
+        self.position = position
+        self.duration = duration
+        self.paused = paused
+        self.ended = ended
+
+
+def _run_playback_ui(driver, read_key=None, console=None):
+    """Render the rich progress bar and forward keys until playback ends."""
+    console = console if console is not None else Console()
+    console.print(
+        "Space pause · q stop · ←/→ seek 5s · ↑/↓ seek 60s · 9/0 volume · m mute",
+        style="dim",
+    )
+    with Progress(
+        TextColumn("{task.description}"),
+        BarColumn(bar_width=None),
+        TextColumn("{task.percentage:>3.0f}%"),
+        console=console,
+        refresh_per_second=4,
+        transient=True,
+    ) as progress:
+        task = progress.add_task("00:00 / --:--", total=None)
+        while True:
+            state = driver.poll_state()
+            if state.ended:
+                break
+            description = (
+                f"{_format_time(state.position)} / "
+                f"{_format_time(state.duration)}"
+            )
+            if state.paused:
+                description += " (paused)"
+            progress.update(
+                task,
+                completed=state.position or 0,
+                total=state.duration,
+                description=description,
+            )
+            if read_key is not None:
+                key = read_key()
+                if key is not None and _dispatch_key(driver, key):
+                    break
+            time.sleep(0.1)
+
+
+def _stop_process(process, driver=None):
+    if driver is not None:
+        try:
+            driver.quit()
+        except Exception:
+            pass
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def _drive_playback(process, driver, player_name):
+    """Run the UI loop for a started player; True on clean playback."""
+    read_key, close_keys = _make_key_reader()
+    try:
+        if driver is None:
+            # Control channel unavailable: playback still works,
+            # Ctrl+C stops it.
+            process.wait()
+        else:
+            _run_playback_ui(driver, read_key=read_key)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                _stop_process(process, driver)
+    except KeyboardInterrupt:
+        _stop_process(process, driver)
+        print("\nPlayback stopped.")
+        return False
+    finally:
+        if driver is not None:
+            driver.close()
+        if close_keys is not None:
+            close_keys()
+    if process.returncode not in (0, None):
+        print(f"{player_name} exited with code {process.returncode}.")
+        return False
+    return True
+
+
+# --- mpv driver (JSON IPC) ------------------------------------------------
+
+
+def _mpv_ipc_path():
+    token = f"ytap-mpv-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    if os.name == "nt":
+        return rf"\\.\pipe\{token}"
+    return os.path.join(tempfile.gettempdir(), f"{token}.sock")
+
+
+def _build_mpv_command(mpv_path, ipc_path, video_url, loop=False):
+    command = [
+        mpv_path,
+        "--terminal=no",
+        "--no-video",
+        "--force-window=no",
+        "--no-audio-display",
+        "--cache=yes",
+        "--cache-secs=3",
+        f"--input-ipc-server={ipc_path}",
+    ]
+    if loop:
+        command.append("--loop=inf")
+    command.append(video_url)
+    return command
+
+
+class _MpvDriver:
+    """mpv JSON IPC client over a named pipe / unix socket."""
+
+    def __init__(self, stream, process):
+        self._stream = stream
+        self._process = process
+        self._next_id = 0
+        self._responses = {}
+        self._lock = threading.Lock()
+        self.ended = False
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+
+    @classmethod
+    def connect(cls, ipc_path, process, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        last_error = None
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            try:
+                if os.name == "nt":
+                    stream = open(ipc_path, "r+b", buffering=0)
+                else:
+                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    sock.connect(ipc_path)
+                    stream = sock.makefile("rwb", buffering=0)
+                return cls(stream, process)
+            except OSError as error:
+                last_error = error
+                time.sleep(0.05)
+        raise OSError(f"could not connect to mpv IPC: {last_error}")
+
+    def _read_loop(self):
+        try:
+            for line in self._stream:
+                try:
+                    message = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if message.get("event") == "end-file":
+                    self.ended = True
+                request_id = message.get("request_id")
+                if request_id is not None:
+                    with self._lock:
+                        self._responses[request_id] = message
+        except (OSError, ValueError):
+            pass
+
+    def _command(self, *args, timeout=1.0):
+        with self._lock:
+            self._next_id += 1
+            request_id = self._next_id
+        payload = json.dumps(
+            {"command": list(args), "request_id": request_id}
+        ).encode("utf-8") + b"\n"
+        try:
+            self._stream.write(payload)
+            self._stream.flush()
+        except OSError:
+            return None
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                response = self._responses.pop(request_id, None)
+            if response is not None:
+                return response
+            time.sleep(0.01)
+        return None
+
+    def _get_property(self, name):
+        response = self._command("get_property", name)
+        if response and response.get("error") == "success":
+            return response.get("data")
+        return None
+
+    def poll_state(self):
+        ended = self.ended or self._process.poll() is not None
+        return _PlaybackState(
+            self._get_property("playback-time"),
+            self._get_property("duration"),
+            bool(self._get_property("pause")),
+            ended,
+        )
+
+    def toggle_pause(self):
+        self._command("cycle", "pause")
+
+    def seek(self, seconds):
+        self._command("seek", seconds, "relative")
+
+    def volume(self, steps):
+        self._command("add", "volume", 2 * steps)
+
+    def toggle_mute(self):
+        self._command("cycle", "mute")
+
+    def quit(self):
+        self._command("quit", timeout=0.5)
+
+    def close(self):
+        try:
+            self._stream.close()
+        except OSError:
+            pass
+
+
 def play_audio_with_mpv(video_id, title, loop=False):
     mpv_path = get_mpv_path()
     if not mpv_path:
@@ -176,29 +524,171 @@ def play_audio_with_mpv(video_id, title, loop=False):
         print(f"Failed to get an audio URL for {video_id} ({title}).")
         return False
 
-    command = [
-        mpv_path,
-        "--player-operation-mode=cplayer",
-        "--terminal=yes",
-        "--no-video",
-        "--force-window=no",
-        "--no-audio-display",
-        "--term-osd=force",
-        "--term-status-msg=A: ${playback-time} / ${duration} (${percent-pos}%)",
-        "--cache=yes",
-        "--cache-secs=3",
-        f"--term-playing-msg=Now Playing: {title}",
-    ]
-    if loop:
-        command.append("--loop=inf")
-    command.append(video_url)
-
+    ipc_path = _mpv_ipc_path()
+    command = _build_mpv_command(mpv_path, ipc_path, video_url, loop=loop)
     try:
-        result = subprocess.run(command, check=False)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except OSError as error:
         print(f"An error occurred while starting mpv: {error}")
         return False
-    return result.returncode == 0
+
+    driver = None
+    try:
+        try:
+            driver = _MpvDriver.connect(ipc_path, process)
+        except OSError:
+            driver = None
+        return _drive_playback(process, driver, "mpv")
+    finally:
+        if os.name != "nt":
+            try:
+                os.unlink(ipc_path)
+            except OSError:
+                pass
+
+
+# --- VLC driver (RC interface) --------------------------------------------
+
+
+def _build_vlc_command(vlc_path, video_url, loop=False):
+    command = [vlc_path, "-I", "rc", "--no-video", "--play-and-exit"]
+    if loop:
+        command.append("--repeat")
+    command.append(video_url)
+    return command
+
+
+def _parse_rc_int(line):
+    """Last integer of a VLC RC response line (prompt-prefixed), or None."""
+    if not line.startswith(">"):
+        return None
+    numbers = re.findall(r"-?\d+", line)
+    return int(numbers[-1]) if numbers else None
+
+
+class _VlcDriver:
+    """VLC RC interface client over the player's stdin/stdout pipes."""
+
+    def __init__(self, process):
+        self._process = process
+        self._lines = queue.Queue()
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+        self._duration = None
+        self._position = 0
+        self._paused = False
+        self._saved_volume = None
+        self._last_position = 0
+        self._last_change = time.monotonic()
+        self._wait_for_banner()
+
+    def _read_loop(self):
+        try:
+            for line in self._process.stdout:
+                self._lines.put(line.rstrip("\n"))
+        except (OSError, ValueError):
+            pass
+
+    def _wait_for_banner(self, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._process.poll() is not None:
+                return
+            try:
+                line = self._lines.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if "Command Line Interface initialized" in line:
+                return
+
+    def _send(self, command):
+        try:
+            self._process.stdin.write(command + "\n")
+            self._process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def _query_int(self, command, timeout=0.4):
+        self._send(command)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self._lines.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            value = _parse_rc_int(line)
+            if value is not None:
+                return value
+        return None
+
+    def poll_state(self):
+        if self._process.poll() is not None:
+            return _PlaybackState(
+                self._position, self._duration, self._paused, True
+            )
+        position = self._query_int("get_time")
+        if position is not None:
+            self._position = position
+        if self._duration is None:
+            duration = self._query_int("get_length")
+            if duration:
+                self._duration = duration
+        # RC is_playing stays 1 while paused on some builds, so derive
+        # the pause state from position movement instead: optimistic
+        # toggle on key press, corrected if the position moves again
+        # or stays frozen well past a buffering stall.
+        now = time.monotonic()
+        if self._position != self._last_position:
+            if self._paused and self._position > self._last_position + 1:
+                self._paused = False
+            self._last_position = self._position
+            self._last_change = now
+        elif (
+            not self._paused
+            and self._position > 0
+            and now - self._last_change > 2.5
+            and not (self._duration and self._position >= self._duration)
+        ):
+            self._paused = True
+        return _PlaybackState(
+            self._position, self._duration, self._paused, False
+        )
+
+    def toggle_pause(self):
+        self._send("pause")
+        self._paused = not self._paused
+        self._last_change = time.monotonic()
+
+    def seek(self, seconds):
+        self._send(f"seek {'+' if seconds >= 0 else ''}{seconds}")
+
+    def volume(self, steps):
+        self._send(f"{'volup' if steps > 0 else 'voldown'} {abs(steps)}")
+
+    def toggle_mute(self):
+        # The RC interface has no mute command: save/restore volume.
+        if self._saved_volume is None:
+            current = self._query_int("volume")
+            self._saved_volume = current if current else 256
+            self._send("volume 0")
+        else:
+            self._send(f"volume {self._saved_volume}")
+            self._saved_volume = None
+
+    def quit(self):
+        self._send("quit")
+
+    def close(self):
+        for stream in (self._process.stdin, self._process.stdout):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
 
 def play_audio_with_vlc(video_id, title, loop=False):
@@ -212,16 +702,22 @@ def play_audio_with_vlc(video_id, title, loop=False):
         print(f"Failed to get an audio URL for {video_id} ({title}).")
         return False
 
-    command = [vlc_path, "--no-video", "--play-and-exit"]
-    if loop:
-        command.append("--repeat")
-    command.append(video_url)
+    command = _build_vlc_command(vlc_path, video_url, loop=loop)
     try:
-        result = subprocess.run(command, check=False)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
     except OSError as error:
         print(f"An error occurred while starting VLC: {error}")
         return False
-    return result.returncode == 0
+
+    driver = _VlcDriver(process)
+    return _drive_playback(process, driver, "VLC")
 
 
 def _player_order():
@@ -327,6 +823,14 @@ YouTube Audio Player Help:
 
 Search for a video or playlist on YouTube and play its audio.
 fzf is optional; without it, use the numbered terminal menus.
+
+Playback is silent and fully terminal-based (mpv or VLC):
+  Space / p    Pause or resume
+  q            Stop and back to the menu
+  Left/Right   Seek -5s / +5s
+  Down/Up      Seek -60s / +60s
+  9 / 0        Volume down / up
+  m            Mute
 """
     )
     input("Press Enter to continue...")
