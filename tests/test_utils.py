@@ -360,8 +360,9 @@ class UtilsTests(unittest.TestCase):
         play_vlc.assert_called_once()
 
     @patch("builtins.input", return_value="\x03")
+    @patch("ytap.utils._make_key_reader", return_value=(None, None))
     @patch("ytap.utils.shutil.which", return_value=None)
-    def test_ctrl_c_char_at_menu_quits(self, _which, _input):
+    def test_ctrl_c_char_at_menu_quits(self, _which, _keys, _input):
         # ConPTY terminals can deliver Ctrl+C as a raw ETX char at an
         # input() prompt instead of raising KeyboardInterrupt.
         # stdout is redirected: the menu prints emoji, which the
@@ -371,10 +372,39 @@ class UtilsTests(unittest.TestCase):
                 utils.show_menu()
 
     @patch("builtins.input", return_value="2")
+    @patch("ytap.utils._make_key_reader", return_value=(None, None))
     @patch("ytap.utils.shutil.which", return_value=None)
-    def test_menu_accepts_number(self, _which, _input):
+    def test_menu_accepts_number(self, _which, _keys, _input):
         with redirect_stdout(StringIO()):
             self.assertEqual(utils.show_menu(), "2")
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    def test_menu_reads_keys_directly(self, _which):
+        keys = iter(["2", "\r"])
+        with patch(
+            "ytap.utils._make_key_reader",
+            return_value=(lambda: next(keys, None), lambda: None),
+        ):
+            with redirect_stdout(StringIO()):
+                self.assertEqual(utils.show_menu(), "2")
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    def test_menu_ctrl_c_key_quits(self, _which):
+        keys = iter(["\x03"])
+        with patch(
+            "ytap.utils._make_key_reader",
+            return_value=(lambda: next(keys, None), lambda: None),
+        ):
+            with redirect_stdout(StringIO()):
+                with self.assertRaises(KeyboardInterrupt):
+                    utils.show_menu()
+
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_ctrl_c_quits(self, _which, run):
+        run.return_value = Mock(returncode=130, stdout="")
+        with self.assertRaises(KeyboardInterrupt):
+            utils.select_option("A song (video-id)", "Select a video: ")
 
     def test_win_key_from_record(self):
         self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")

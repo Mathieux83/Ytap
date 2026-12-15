@@ -69,6 +69,49 @@ def _read_line(prompt):
     return raw
 
 
+def _read_text_line(prompt):
+    """Read one line of text key by key when a console reader exists.
+
+    input() cannot be trusted for Ctrl+C in ConPTY terminals: the
+    console may complete the read with an empty line instead of
+    raising KeyboardInterrupt, so Ctrl+C at the menu looked like an
+    invalid choice. Reading keys directly (the same reader playback
+    uses) makes Ctrl+C raise KeyboardInterrupt reliably, and Enter,
+    Backspace and echo are handled here.
+    """
+    read_key, close_keys = _make_key_reader()
+    if read_key is None:
+        return _read_line(prompt)
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    chars = []
+    try:
+        while True:
+            key = read_key()
+            if key is None:
+                time.sleep(0.02)
+                continue
+            if key == "\x03":
+                raise KeyboardInterrupt
+            if key in ("\r", "\n"):
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                return "".join(chars)
+            if key in ("\x08", "\x7f"):
+                if chars:
+                    chars.pop()
+                    sys.stdout.write("\b \b")
+                    sys.stdout.flush()
+                continue
+            if len(key) == 1 and key.isprintable():
+                chars.append(key)
+                sys.stdout.write(key)
+                sys.stdout.flush()
+    finally:
+        if close_keys is not None:
+            close_keys()
+
+
 def _selected_value(option):
     _, separator, identifier = option.rpartition(" (")
     if separator and identifier.endswith(")"):
@@ -86,6 +129,9 @@ def select_option(options, prompt):
             text=True,
             check=False,
         )
+        if result.returncode == 130:
+            # Ctrl+C inside fzf: quit Ytap, do not fall back to a menu.
+            raise KeyboardInterrupt
         if result.returncode == 0 and result.stdout.strip():
             return _selected_value(result.stdout.strip())
         return None
@@ -94,7 +140,7 @@ def select_option(options, prompt):
     for index, option in enumerate(options_list, 1):
         print(f"{index}. {option}")
     try:
-        choice = int(_read_line(f"{prompt} (1-{len(options_list)}): "))
+        choice = int(_read_text_line(f"{prompt} (1-{len(options_list)}): "))
     except ValueError:
         print("Please enter a number.")
         return None
@@ -352,7 +398,9 @@ class _PosixKeyReader:
         self._termios = termios
         self._fd = sys.stdin.fileno()
         self._saved = termios.tcgetattr(self._fd)
-        tty.setcbreak(self._fd)
+        # TCSADRAIN, not the default TCSAFLUSH: flushing would drop
+        # keys already typed for the next prompt (fast typing, paste).
+        tty.setcbreak(self._fd, self._termios.TCSADRAIN)
 
     def read(self):
         import select
@@ -1233,7 +1281,7 @@ def play_playlist(playlist_id):
     print("Videos in the playlist:")
     for _, title in videos:
         print(title)
-    if _read_line("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
+    if _read_text_line("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
         return
 
     for video_id, title in videos:
@@ -1260,7 +1308,7 @@ def show_menu():
     for number, label in menu_options.items():
         print(f"{number}. {label}")
     try:
-        choice = int(_read_line("Select an option (1-4): "))
+        choice = int(_read_text_line("Select an option (1-4): "))
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1290,7 +1338,7 @@ Playback is silent and fully terminal-based (mpv or VLC):
   Ctrl+C       Quit Ytap
 """
     )
-    _read_line("Press Enter to continue...")
+    _read_text_line("Press Enter to continue...")
     console.clear()
 
 
@@ -1314,4 +1362,4 @@ def get_search_query():
         if result.stdout:
             return result.stdout.splitlines()[0].strip()
         return ""
-    return _read_line("Enter search query: ").strip()
+    return _read_text_line("Enter search query: ").strip()
