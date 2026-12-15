@@ -307,6 +307,73 @@ class UtilsTests(unittest.TestCase):
         play_vlc.assert_called_once_with("video-id", "A song", loop=False)
         play_mpv.assert_not_called()
 
+    def test_mpv_driver_roundtrips_over_transport(self):
+        import json as json_module
+        import queue as queue_module
+
+        class FakeTransport:
+            def __init__(self):
+                self.written = []
+                self.lines = queue_module.Queue()
+
+            def write(self, data):
+                self.written.append(data)
+                request = json_module.loads(data)
+                if request["command"][0] == "get_property":
+                    values = {
+                        "playback-time": 12.0,
+                        "duration": 225.0,
+                        "pause": True,
+                    }
+                    self.lines.put(
+                        json_module.dumps(
+                            {
+                                "error": "success",
+                                "data": values[request["command"][1]],
+                                "request_id": request["request_id"],
+                            }
+                        ).encode()
+                        + b"\n"
+                    )
+
+            def readline(self):
+                return self.lines.get(timeout=2)
+
+            def close(self):
+                pass
+
+        transport = FakeTransport()
+        process = Mock()
+        process.poll.return_value = None
+        driver = utils._MpvDriver(transport, process)
+        state = driver.poll_state()
+        self.assertEqual(state.position, 12.0)
+        self.assertEqual(state.duration, 225.0)
+        self.assertTrue(state.paused)
+        driver.toggle_pause()
+        last = json_module.loads(transport.written[-1])
+        self.assertEqual(last["command"], ["cycle", "pause"])
+        driver.close()
+
+    @patch("ytap.utils._run_playback_ui", side_effect=KeyboardInterrupt)
+    @patch("ytap.utils._make_key_reader", return_value=(None, None))
+    def test_ctrl_c_during_playback_quits_ytap(self, _keys, _ui):
+        process = Mock(returncode=0)
+        driver = Mock()
+        with self.assertRaises(KeyboardInterrupt):
+            utils._drive_playback(process, driver, "mpv")
+        driver.quit.assert_called()
+        driver.close.assert_called_once()
+
+    @patch("builtins.input", return_value="")
+    @patch("ytap.utils.Console")
+    def test_help_exit_clears_screen(self, console_cls, _input):
+        utils.show_help()
+        console = console_cls.return_value
+        self.assertEqual(console.clear.call_count, 2)
+        printed = console.print.call_args.args[0]
+        self.assertIn("Ctrl+C", printed)
+
     def test_ytap_player_env_forces_mpv(self):
         with patch.dict("os.environ", {"YTAP_PLAYER": "mpv"}):
             with patch("ytap.utils.os.name", "nt"):

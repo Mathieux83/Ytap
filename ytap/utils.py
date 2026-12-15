@@ -368,9 +368,10 @@ def _drive_playback(process, driver, player_name):
             except subprocess.TimeoutExpired:
                 _stop_process(process, driver)
     except KeyboardInterrupt:
+        # Ctrl+C quits Ytap entirely (q is the back-to-menu key):
+        # stop the player, then let main() handle the exit.
         _stop_process(process, driver)
-        print("\nPlayback stopped.")
-        return False
+        raise
     finally:
         if driver is not None:
             driver.close()
@@ -409,11 +410,112 @@ def _build_mpv_command(mpv_path, ipc_path, video_url, loop=False):
     return command
 
 
+class _SocketTransport:
+    """mpv IPC over a unix socket (POSIX)."""
+
+    def __init__(self, sock):
+        self._sock = sock
+        self._reader = sock.makefile("rb")
+
+    def write(self, data):
+        self._sock.sendall(data)
+
+    def readline(self):
+        line = self._reader.readline()
+        return line if line else None
+
+    def close(self):
+        for closable in (self._reader, self._sock):
+            try:
+                closable.close()
+            except OSError:
+                pass
+
+
+class _WinPipeTransport:
+    """mpv IPC over a Windows named pipe.
+
+    mpv creates its pipe in message mode; a plain open() gets a
+    byte-mode handle whose reads fail, so the pipe is opened with
+    CreateFile and switched to PIPE_READMODE_MESSAGE explicitly.
+    """
+
+    def __init__(self, handle, kernel32):
+        self._handle = handle
+        self._kernel32 = kernel32
+        self._buffer = b""
+
+    def write(self, data):
+        import ctypes
+        from ctypes import wintypes
+
+        written = wintypes.DWORD(0)
+        offset = 0
+        while offset < len(data):
+            chunk = data[offset:]
+            if not self._kernel32.WriteFile(
+                self._handle,
+                chunk,
+                len(chunk),
+                ctypes.byref(written),
+                None,
+            ):
+                raise OSError("WriteFile to mpv pipe failed")
+            offset += written.value
+
+    def readline(self):
+        import ctypes
+        from ctypes import wintypes
+
+        while b"\n" not in self._buffer:
+            buffer = ctypes.create_string_buffer(65536)
+            read = wintypes.DWORD(0)
+            ok = self._kernel32.ReadFile(
+                self._handle, buffer, 65536, ctypes.byref(read), None
+            )
+            # ERROR_MORE_DATA (234): message larger than the buffer;
+            # the bytes read so far are still valid, keep going.
+            if not ok and ctypes.get_last_error() != 234:
+                return self._buffer or None
+            if read.value == 0:
+                return self._buffer or None
+            self._buffer += buffer.raw[: read.value]
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        return line + b"\n"
+
+    def close(self):
+        self._kernel32.CloseHandle(self._handle)
+
+
+def _open_windows_pipe(ipc_path):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    handle = kernel32.CreateFileW(
+        ipc_path,
+        0x80000000 | 0x40000000,  # GENERIC_READ | GENERIC_WRITE
+        0,
+        None,
+        3,  # OPEN_EXISTING
+        0,
+        None,
+    )
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise OSError(
+            f"CreateFile on mpv pipe failed: {ctypes.get_last_error()}"
+        )
+    mode = wintypes.DWORD(0x00000002)  # PIPE_READMODE_MESSAGE
+    kernel32.SetNamedPipeHandleState(handle, ctypes.byref(mode), None, None)
+    return _WinPipeTransport(handle, kernel32)
+
+
 class _MpvDriver:
     """mpv JSON IPC client over a named pipe / unix socket."""
 
-    def __init__(self, stream, process):
-        self._stream = stream
+    def __init__(self, transport, process):
+        self._transport = transport
         self._process = process
         self._next_id = 0
         self._responses = {}
@@ -431,12 +533,12 @@ class _MpvDriver:
                 break
             try:
                 if os.name == "nt":
-                    stream = open(ipc_path, "r+b", buffering=0)
+                    transport = _open_windows_pipe(ipc_path)
                 else:
                     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     sock.connect(ipc_path)
-                    stream = sock.makefile("rwb", buffering=0)
-                return cls(stream, process)
+                    transport = _SocketTransport(sock)
+                return cls(transport, process)
             except OSError as error:
                 last_error = error
                 time.sleep(0.05)
@@ -444,7 +546,10 @@ class _MpvDriver:
 
     def _read_loop(self):
         try:
-            for line in self._stream:
+            while True:
+                line = self._transport.readline()
+                if line is None:
+                    break
                 try:
                     message = json.loads(line)
                 except (ValueError, TypeError):
@@ -466,8 +571,7 @@ class _MpvDriver:
             {"command": list(args), "request_id": request_id}
         ).encode("utf-8") + b"\n"
         try:
-            self._stream.write(payload)
-            self._stream.flush()
+            self._transport.write(payload)
         except OSError:
             return None
         deadline = time.monotonic() + timeout
@@ -511,7 +615,7 @@ class _MpvDriver:
 
     def close(self):
         try:
-            self._stream.close()
+            self._transport.close()
         except OSError:
             pass
 
@@ -865,7 +969,9 @@ def show_menu():
 
 
 def show_help():
-    print(
+    console = Console()
+    console.clear()
+    console.print(
         """
 YouTube Audio Player Help:
 
@@ -879,10 +985,11 @@ Playback is silent and fully terminal-based (mpv or VLC):
   Down/Up      Seek -60s / +60s
   9 / 0        Volume down / up
   m            Mute
+  Ctrl+C       Quit Ytap
 """
     )
     input("Press Enter to continue...")
-    subprocess.run(["cls" if os.name == "nt" else "clear"], check=False)
+    console.clear()
 
 
 def get_search_query():
