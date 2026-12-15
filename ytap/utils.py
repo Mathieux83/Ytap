@@ -136,6 +136,8 @@ def play_audio_with_mpv(video_id, title, loop=False):
 
     command = [
         mpv_path,
+        "--player-operation-mode=cplayer",
+        "--terminal=yes",
         "--no-video",
         "--force-window=no",
         "--no-audio-display",

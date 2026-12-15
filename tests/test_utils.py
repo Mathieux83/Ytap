@@ -64,6 +64,18 @@ class UtilsTests(unittest.TestCase):
         self.assertIn("--no-video", command)
         self.assertIn("--force-window=no", command)
         self.assertIn("--no-audio-display", command)
+        # mpv's Windows pseudo-gui mode sets terminal=no (no status line
+        # with playback time); cplayer mode + terminal=yes keep the
+        # terminal status line visible like on the main branch.
+        self.assertIn("--player-operation-mode=cplayer", command)
+        self.assertIn("--terminal=yes", command)
+        self.assertTrue(
+            any(arg.startswith("--term-playing-msg=") for arg in command)
+        )
+        # The terminal must stay inherited so mpv can print its status.
+        self.assertNotIn("capture_output", run.call_args.kwargs)
+        self.assertNotIn("stdout", run.call_args.kwargs)
+        self.assertNotIn("stderr", run.call_args.kwargs)
 
     @patch("ytap.utils.yt_dlp.YoutubeDL")
     def test_video_url_uses_yt_dlp_python_api(self, youtube_dl):
