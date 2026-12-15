@@ -35,19 +35,21 @@ class UtilsTests(unittest.TestCase):
         self.assertNotIn("shell", run.call_args.kwargs)
 
     @patch("builtins.input", return_value="1")
+    @patch("ytap.utils._make_key_reader", return_value=(None, None))
     @patch("ytap.utils.shutil.which", return_value=None)
-    def test_numeric_selection_is_fallback_when_fzf_missing(self, _which, _input):
+    def test_numeric_selection_is_fallback_when_fzf_missing(self, _which, _keys, _input):
         self.assertEqual(utils.select_option("Title (video-id)", "Choose:"), "video-id")
 
     @patch("ytap.utils.shutil.which", return_value=None)
     def test_optional_player_detection_when_programs_are_missing(self, _which):
-        self.assertFalse(utils.is_mpv_installed())
         with patch.dict("os.environ", {}, clear=True):
+            self.assertFalse(utils.is_mpv_installed())
             self.assertFalse(utils.is_vlc_installed())
 
     @patch("ytap.utils.get_vlc_path", return_value=None)
+    @patch("ytap.utils.get_mpv_candidates", return_value=[])
     @patch("ytap.utils.shutil.which", return_value=None)
-    def test_playback_reports_missing_player(self, _which, _vlc_path):
+    def test_playback_reports_missing_player(self, _which, _candidates, _vlc_path):
         output = StringIO()
         with redirect_stdout(output):
             self.assertFalse(utils.play_audio_with_mpv("video-id", "A song"))
@@ -103,9 +105,7 @@ class UtilsTests(unittest.TestCase):
             "<root><state>paused</state><time>12</time>"
             "<length>225</length><volume>180</volume></root>"
         )
-        self.assertEqual(
-            utils._parse_vlc_status(xml_text), ("paused", 12, 225, 180)
-        )
+        self.assertEqual(utils._parse_vlc_status(xml_text), ("paused", 12, 225, 180))
         self.assertEqual(
             utils._parse_vlc_status("<root><state>playing</state></root>"),
             ("playing", None, None, None),
@@ -157,9 +157,7 @@ class UtilsTests(unittest.TestCase):
         keys = iter([" ", "q"])
         out = StringIO()
         console = Console(file=out, force_terminal=True, width=100)
-        utils._run_playback_ui(
-            driver, read_key=lambda: next(keys, None), console=console
-        )
+        utils._run_playback_ui(driver, read_key=lambda: next(keys, None), console=console)
         self.assertEqual(driver.calls, ["pause", "quit"])
         self.assertIn("Space pause", out.getvalue())
 
@@ -207,19 +205,22 @@ class UtilsTests(unittest.TestCase):
         # mpv.exe (GUI subsystem) never attaches to the console: no
         # status line, dead keyboard controls. mpv.com must win.
         paths = {"mpv.com": "C:/mpv/mpv.com", "mpv": "C:/mpv/mpv.exe"}
-        with patch("ytap.utils.os.name", "nt"), patch(
-            "ytap.utils.shutil.which", side_effect=paths.get
+        with (
+            patch("ytap.utils.os.name", "nt"),
+            patch("ytap.utils.shutil.which", side_effect=paths.get),
         ):
             self.assertEqual(utils.get_mpv_path(), "C:/mpv/mpv.com")
 
     def test_windows_falls_back_to_sibling_mpv_com(self):
-        with patch("ytap.utils.os.name", "nt"), patch(
-            "ytap.utils.shutil.which",
-            side_effect=lambda cmd: "C:/mpv/mpv.exe" if cmd == "mpv" else None,
-        ), patch("ytap.utils.os.path.isfile", return_value=True):
-            self.assertEqual(
-                utils.get_mpv_path(), os.path.join("C:/mpv", "mpv.com")
-            )
+        with (
+            patch("ytap.utils.os.name", "nt"),
+            patch(
+                "ytap.utils.shutil.which",
+                side_effect=lambda cmd: "C:/mpv/mpv.exe" if cmd == "mpv" else None,
+            ),
+            patch("ytap.utils.os.path.isfile", return_value=True),
+        ):
+            self.assertEqual(utils.get_mpv_path(), os.path.join("C:/mpv", "mpv.com"))
 
     def test_windows_resolves_mpv_com_behind_scoop_shim(self):
         # Scoop puts a mpv.exe launcher in its shims folder; the real
@@ -235,15 +236,18 @@ class UtilsTests(unittest.TestCase):
                 "mpv.com",
             ),
         }
-        with patch("ytap.utils.os.name", "nt"), patch(
-            "ytap.utils.shutil.which",
-            side_effect=lambda cmd: "C:/scoop/shims/mpv.exe"
-            if cmd == "mpv"
-            else None,
-        ), patch(
-            "ytap.utils.os.path.isfile",
-            side_effect=lambda path: path in existing,
-        ), patch("builtins.open", mock_open(read_data=shim_contents)):
+        with (
+            patch("ytap.utils.os.name", "nt"),
+            patch(
+                "ytap.utils.shutil.which",
+                side_effect=lambda cmd: "C:/scoop/shims/mpv.exe" if cmd == "mpv" else None,
+            ),
+            patch(
+                "ytap.utils.os.path.isfile",
+                side_effect=lambda path: path in existing,
+            ),
+            patch("builtins.open", mock_open(read_data=shim_contents)),
+        ):
             self.assertEqual(
                 utils.get_mpv_path(),
                 os.path.join("C:/scoop/apps/mpv/current", "mpv.com"),
@@ -253,20 +257,41 @@ class UtilsTests(unittest.TestCase):
     def test_video_url_uses_yt_dlp_python_api(self, youtube_dl):
         downloader = youtube_dl.return_value.__enter__.return_value
         downloader.extract_info.return_value = {"url": "https://audio.example/stream"}
-        self.assertEqual(utils.get_video_url("video-id"), "https://audio.example/stream")
+        self.assertEqual(utils.get_video_url("dQw4w9WgXcQ"), "https://audio.example/stream")
         downloader.extract_info.assert_called_once_with(
-            "https://www.youtube.com/watch?v=video-id",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             download=False,
         )
+
+    def test_validate_video_id_accepts_valid_ids(self):
+        self.assertTrue(utils._validate_video_id("dQw4w9WgXcQ"))
+        self.assertTrue(utils._validate_video_id("abcdefghijk"))
+        self.assertTrue(utils._validate_video_id("ABCDEFGHIJK"))
+        self.assertTrue(utils._validate_video_id("0123456789a"))
+        self.assertTrue(utils._validate_video_id("a-b_c_d-e-f"))
+        self.assertTrue(utils._validate_video_id("-----------"))
+
+    def test_validate_video_id_rejects_invalid_ids(self):
+        self.assertFalse(utils._validate_video_id(""))
+        self.assertFalse(utils._validate_video_id(None))
+        self.assertFalse(utils._validate_video_id("short"))
+        self.assertFalse(utils._validate_video_id("toolongid1234"))
+        self.assertFalse(utils._validate_video_id("video id"))
+        self.assertFalse(utils._validate_video_id("video@id!"))
+        self.assertFalse(utils._validate_video_id("video.id"))
+
+    @patch("ytap.utils.yt_dlp.YoutubeDL")
+    def test_get_video_url_rejects_invalid_id_without_calling_yt_dlp(self, youtube_dl):
+        self.assertEqual(utils.get_video_url("invalid"), "")
+        self.assertEqual(utils.get_video_url(""), "")
+        youtube_dl.assert_not_called()
 
     @patch("ytap.utils.get_video_url", return_value="https://audio.example/stream")
     @patch("ytap.utils.play_audio_with_vlc", return_value=True)
     @patch("ytap.utils.play_audio_with_mpv", return_value=True)
     @patch("ytap.utils.get_vlc_path", return_value="C:/VLC/vlc.exe")
     @patch("ytap.utils.get_mpv_path", return_value="C:/mpv/mpv.com")
-    def test_windows_prefers_vlc_over_mpv(
-        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
-    ):
+    def test_windows_prefers_vlc_over_mpv(self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url):
         with patch("ytap.utils.os.name", "nt"):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_vlc.assert_called_once_with(
@@ -294,9 +319,7 @@ class UtilsTests(unittest.TestCase):
     @patch("ytap.utils.play_audio_with_mpv", return_value=True)
     @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
     @patch("ytap.utils.get_mpv_path", return_value="/usr/bin/mpv")
-    def test_linux_prefers_mpv_over_vlc(
-        self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
-    ):
+    def test_linux_prefers_mpv_over_vlc(self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url):
         with patch("ytap.utils.os.name", "posix"):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_mpv.assert_called_once_with(
@@ -436,13 +459,11 @@ class UtilsTests(unittest.TestCase):
                         "pause": True,
                     }
                     self.lines.put(
-                        json_module.dumps(
-                            {
-                                "error": "success",
-                                "data": values[request["command"][1]],
-                                "request_id": request["request_id"],
-                            }
-                        ).encode()
+                        json_module.dumps({
+                            "error": "success",
+                            "data": values[request["command"][1]],
+                            "request_id": request["request_id"],
+                        }).encode()
                         + b"\n"
                     )
 
@@ -504,21 +525,18 @@ class UtilsTests(unittest.TestCase):
 
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_path", return_value=None)
-    def test_play_audio_reports_when_no_player_installed(
-        self, _mpv_path, _vlc_path
-    ):
+    def test_play_audio_reports_when_no_player_installed(self, _mpv_path, _vlc_path):
         output = StringIO()
         with redirect_stdout(output):
             self.assertFalse(utils.play_audio("video-id", "A song"))
         self.assertIn("No supported player found", output.getvalue())
 
     @patch("builtins.input", return_value="y")
+    @patch("ytap.utils._make_key_reader", return_value=(None, None))
     @patch("ytap.utils.play_audio")
     @patch("ytap.utils.requests.get")
     @patch("ytap.utils.load_api_key", return_value="test-key")
-    def test_playlist_passes_video_id_and_title_to_player(
-        self, _api_key, get, play, _input
-    ):
+    def test_playlist_passes_video_id_and_title_to_player(self, _api_key, get, play, _keys, _input):
         get.return_value.json.return_value = {
             "items": [
                 {
