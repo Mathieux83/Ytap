@@ -1,0 +1,58 @@
+---
+title: "Changelog"
+description: "Recent Ytap releases. The current version on PyPI is 3.2.1."
+---
+
+The current version on [PyPI](https://pypi.org/project/ytap/) is **3.2.1**.
+The full, up-to-date changelog lives in
+[CHANGELOG.md](https://github.com/Mathieux83/Ytap/blob/main/CHANGELOG.md)
+on GitHub; the highlights below are copied from it.
+
+## 3.2.1 — 2026-12-15
+
+### Changed
+
+- README: `pip install ytap` is now the primary installation method
+  (pipx and uv remain documented as alternatives). Documentation-only
+  release so the PyPI project page shows the updated README; no code changes.
+
+## 3.2.0 — 2026-12-15
+
+### Added
+
+- CLI arguments: `--query`, `--playlist`, `--player`, `--loop` for
+  non-interactive use.
+- YouTube video ID validation before calling yt-dlp.
+- Retry logic (3 attempts with backoff) on YouTube API requests; search
+  retries skip 4xx client errors.
+- Ruff linting and formatting configuration.
+- GitHub Actions: lint job, multi-Python test matrix (3.11–3.13), PyPI
+  publish on tags.
+
+### Fixed
+
+- Tests no longer fail on Windows when mpv/VLC are installed on the dev
+  machine.
+- `get_video_url` no longer calls yt-dlp with an invalid/truncated video ID.
+- `play_playlist` accepts a `loop` parameter that replays the whole playlist
+  (each track still plays once per pass).
+
+### Removed
+
+- The standalone `ytap-diagnostic.py` script (it lived at the repository
+  root and was never part of the installed package).
+
+## Earlier releases
+
+See the git history and the
+[full changelog](https://github.com/Mathieux83/Ytap/blob/main/CHANGELOG.md)
+for earlier changes.
+
+## Contributing
+
+Contributions are welcome. In short: clone the repository, create a virtual
+environment, install in editable mode with `python -m pip install -e .[dev]`,
+run `python -m ruff check ytap/ tests/`, `python -m ruff format --check
+ytap/ tests/` and `python -m unittest discover -s tests -v`, then open a
+pull request from a branch. The full guide is in
+[CONTRIBUTING.md](https://github.com/Mathieux83/Ytap/blob/main/CONTRIBUTING.md).
