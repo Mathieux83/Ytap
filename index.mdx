@@ -1,0 +1,86 @@
+---
+title: "Introduction"
+description: "Ytap is a cross-platform terminal application for searching YouTube and playing audio with mpv or VLC."
+---
+
+Ytap is a cross-platform terminal application for searching YouTube and
+playing audio with [mpv](https://mpv.io/) or [VLC](https://www.videolan.org/vlc/).
+It supports Linux and Windows. `fzf` is optional; without it, Ytap uses
+numbered menus.
+
+## Features
+
+- Search YouTube videos and playlists from the terminal.
+- Silent, windowless playback: no player window ever opens, everything is
+  displayed and controlled in the terminal (progress bar, pause, seek, volume).
+- Works with mpv (JSON IPC) or VLC (HTTP interface), with automatic fallback
+  between them.
+- Ctrl+C quits Ytap from anywhere: menus, prompts and playback.
+
+## Install
+
+Install Ytap from PyPI with pip — the command is the same on Linux and Windows:
+
+```console
+pip install ytap
+```
+
+Alternatively, for an isolated installation with
+[pipx](https://pipx.pypa.io/) or [uv](https://docs.astral.sh/uv/):
+
+```console
+pipx install ytap
+# or
+uv tool install ytap
+```
+
+### Prerequisites
+
+- Python 3.11 or newer (with pip).
+- Either mpv or VLC, installed separately. On Linux, use your distribution's
+  package manager (for example `sudo apt install python3 python3-pip mpv` on
+  Debian/Ubuntu). On Windows, make sure the player's executable is on `PATH`;
+  for VLC installed in a non-standard location, set `YTAP_VLC_PATH` to the
+  executable path.
+- `fzf` is optional: install it if you want its interactive selection
+  interface; it is not required.
+
+## First use
+
+Ytap uses a YouTube Data API v3 key. Create a key in the Google Cloud Console,
+then save it through the interactive prompt:
+
+```console
+ytap configure
+ytap
+```
+
+The key is stored in the operating system's user configuration directory
+(XDG configuration directory on Linux, the appropriate per-user configuration
+directory on Windows). Alternatively, set `YTAP_API_KEY` in the environment;
+this takes precedence over the saved key.
+
+<Warning>
+  On Windows, the API key is stored in plain text in your user configuration
+  directory. There is no filesystem permission equivalent to `chmod 600` on
+  Windows, so treat the key like a password and do not share your Ytap
+  configuration directory.
+</Warning>
+
+Once installed, `ytap` is available as a terminal command. If the command is
+not found after installing with pipx, run `pipx ensurepath` and restart the
+terminal. As a fallback, `python -m ytap` runs the same command.
+
+## Update and uninstall
+
+```console
+pip install --upgrade ytap
+pip uninstall ytap
+```
+
+With pipx, use `pipx upgrade ytap` and `pipx uninstall ytap`; with uv,
+`uv tool upgrade ytap` and `uv tool uninstall ytap`. Keep Ytap up to date:
+it relies on yt-dlp, and YouTube changes often break older versions.
+
+Next: the [Usage](/usage) page covers the direct CLI options and the
+playback controls.
