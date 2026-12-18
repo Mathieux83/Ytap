@@ -37,8 +37,11 @@ selection interface; it is not required.
 ### Windows
 
 Install Python 3.11 or newer (with pip). Install either mpv or VLC separately.
-Make sure the player's executable is on `PATH`. For VLC installed in a
-non-standard location, set `YTAP_VLC_PATH` to the executable path.
+mpv's executable must be on `PATH`. VLC is detected automatically in the
+standard installation folders (`Program Files\VideoLAN\VLC`), so it does not
+need to be on `PATH`; for VLC installed in a non-standard location, set
+`YTAP_VLC_PATH` to the executable path (if that path is invalid, Ytap falls
+back to searching `PATH` and the standard folders).
 
 ## Install
 
@@ -108,7 +111,24 @@ ytap --playlist PLxxxxxxxxxxxxxxxx --loop
 ytap --query "song name" --player vlc --loop
 ```
 
-Run `ytap --help` for the full list of options.
+Run `ytap --help` for the full list of options, and `ytap --version` to print
+the installed version.
+
+Notes on the direct CLI mode:
+
+- `--query` searches YouTube and plays the first result; a search returns up
+  to 20 results.
+- `--playlist` takes a bare playlist ID (`PL...`), not a full YouTube URL.
+  Playlists are fetched in full (paginated), so playlists longer than 50
+  tracks play completely.
+- `--loop` also applies to tracks picked from the interactive menu when Ytap
+  is started with it (`ytap --loop`).
+- In `--query`/`--playlist` mode there is no menu behind the playback, so
+  pressing `q` during playback ends the program instead of returning to a
+  menu.
+- Exit codes: Ytap exits with code 0 even when a handled failure occurs (no
+  results, API error, player missing — the message is printed); only
+  command-line argument errors exit with code 2 (argparse).
 
 ## Playback controls
 
@@ -131,9 +151,11 @@ Ytap shows the progress bar and handles these keys during playback:
 | m | Mute |
 | Ctrl+C | Quit Ytap |
 
-Ctrl+C also quits from the menus and prompts (including inside `fzf`); use
-`q` during playback to return to the menu instead. The in-app Help screen
-(menu option 3) lists the same controls.
+Ctrl+C also quits from the menus and prompts (including inside `fzf` — also
+in the fzf search prompt); pressing Esc inside `fzf` quits the application
+too. Use `q` during playback to return to the menu instead (in
+`--query`/`--playlist` mode, `q` ends the program, as there is no menu to
+return to). The in-app Help screen (menu option 3) lists the same controls.
 
 ## Update and uninstall
 
@@ -149,7 +171,9 @@ older versions.
 
 ## Development
 
-Install from a clone in editable mode and run the test suite:
+Install from a clone in editable mode with the dev extras, then run the
+lint/format checks and the test suite (see
+[CONTRIBUTING.md](CONTRIBUTING.md) for the full guide):
 
 ```console
 python -m venv .venv
@@ -157,9 +181,13 @@ python -m venv .venv
 source .venv/bin/activate
 # Windows PowerShell:
 # .venv\Scripts\Activate.ps1
-python -m pip install -e .
+python -m pip install -e ".[dev]"
+python -m ruff check ytap/ tests/
+python -m ruff format --check ytap/ tests/
 python -m unittest discover -s tests -v
 ```
+
+Run all three checks before opening a pull request.
 
 On other Linux distributions, install Python, pip, Git, and mpv or VLC using the
 distribution's package manager, then use a virtual environment as above. Ytap's
