@@ -46,5 +46,15 @@ python -m unittest discover -s tests -v
 
 ## Releasing
 
-Releases are triggered by pushing a tag matching `v*` (e.g. `v3.2.0`).
-GitHub Actions builds the wheel and publishes it to PyPI using the `PYPI_TOKEN` secret.
+Releases are triggered by pushing a tag matching `v*` (e.g. `v3.2.0`) whose
+version equals the `version` in `pyproject.toml`. The Release workflow
+(`.github/workflows/release.yml`) then:
+
+1. Runs the full test suite through the reusable Tests workflow
+   (lint plus the Ubuntu/Windows × Python 3.11–3.13 matrix).
+2. Checks that the tag matches the package version.
+3. Builds the wheel and sdist and publishes them to PyPI with
+   [Trusted Publishing](https://docs.pypi.org/trusted-publishers/)
+   (OIDC, `environment: pypi`) — no API token secret is involved or needed.
+   The PyPI trusted publisher for this repository points at the
+   `release.yml` workflow and the `pypi` environment.
