@@ -4,7 +4,31 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, mock_open, patch
 
+import requests
+
 from ytap import utils
+
+
+def _http_error(status):
+    error = requests.exceptions.HTTPError(f"HTTP {status}")
+    error.response = Mock(status_code=status)
+    return error
+
+
+def _search_response():
+    response = Mock()
+    response.json.return_value = {
+        "items": [{"id": {"videoId": "video-id"}, "snippet": {"title": "A song"}}]
+    }
+    return response
+
+
+def _playlist_response():
+    response = Mock()
+    response.json.return_value = {
+        "items": [{"snippet": {"title": "A song", "resourceId": {"videoId": "video-id"}}}]
+    }
+    return response
 
 
 class UtilsTests(unittest.TestCase):
@@ -429,6 +453,32 @@ class UtilsTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             utils.select_option("A song (video-id)", "Select a video: ")
 
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_timeout_is_no_input_not_cancel(self, _which, run):
+        # An idle fzf must hit the same 600s guard as the numbered
+        # prompts, and surface as InputTimeout — distinct from
+        # Esc/Ctrl+C (returncode 130) so callers can tell an idle
+        # terminal from a deliberate cancel.
+        run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
+        with self.assertRaises(utils.InputTimeout):
+            utils.select_option("A song (video-id)", "Select a video: ")
+        self.assertEqual(run.call_args.kwargs["timeout"], utils.PROMPT_TIMEOUT_SECONDS)
+
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_menu_timeout_quits_cleanly(self, _which, run):
+        run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                utils.show_menu()
+
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_search_query_timeout_is_no_input(self, _which, run):
+        run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
+        self.assertEqual(utils.get_search_query(), "")
+
     def test_win_key_from_record(self):
         self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")
         self.assertEqual(utils._win_key_from_record(0x27, "", True), "RIGHT")
@@ -523,6 +573,38 @@ class UtilsTests(unittest.TestCase):
                 order = utils._player_order()
         self.assertEqual([name for name, _get, _play in order], ["vlc", "mpv"])
 
+    def test_explicit_player_overrides_env(self):
+        with patch.dict("os.environ", {"YTAP_PLAYER": "mpv"}):
+            order = utils._player_order("vlc")
+        self.assertEqual([name for name, _get, _play in order], ["vlc"])
+
+    def test_explicit_player_is_case_insensitive(self):
+        with patch.dict("os.environ", {}, clear=True):
+            order = utils._player_order("MPV")
+        self.assertEqual([name for name, _get, _play in order], ["mpv"])
+
+    def test_supported_players_is_the_single_source_of_truth(self):
+        # The property, not the literal value: argparse --player
+        # choices and the playback registry both derive from
+        # SUPPORTED_PLAYERS, so adding a player to the constant is
+        # enough to wire it everywhere (and the import-time check
+        # in utils fails loudly if the registry disagrees).
+        from ytap.main import _build_parser
+
+        player_action = next(
+            action for action in _build_parser()._actions if action.dest == "player"
+        )
+        self.assertEqual(tuple(player_action.choices), utils.SUPPORTED_PLAYERS)
+        registry = utils._player_registry()
+        self.assertEqual(set(registry), set(utils.SUPPORTED_PLAYERS))
+        for name in utils.SUPPORTED_PLAYERS:
+            get_path, play = registry[name]
+            self.assertIs(get_path, getattr(utils, f"get_{name}_path"))
+            self.assertIs(play, getattr(utils, f"play_audio_with_{name}"))
+            with patch.dict("os.environ", {}, clear=True):
+                order = utils._player_order(name)
+            self.assertEqual([entry[0] for entry in order], [name])
+
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_path", return_value=None)
     def test_play_audio_reports_when_no_player_installed(self, _mpv_path, _vlc_path):
@@ -548,7 +630,7 @@ class UtilsTests(unittest.TestCase):
             ]
         }
         utils.play_playlist("playlist-id")
-        play.assert_called_once_with("video-id", "A song", loop=False)
+        play.assert_called_once_with("video-id", "A song", loop=False, player=None)
 
     @patch("ytap.utils.subprocess.run")
     @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
@@ -558,6 +640,164 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][0], "/usr/bin/fzf")
         self.assertEqual(run.call_args.kwargs["input"], "")
         self.assertNotIn("shell", run.call_args.kwargs)
+
+
+class ApiRetryTests(unittest.TestCase):
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_retries_server_error_then_succeeds(self, _api_key, get, sleep):
+        get.side_effect = [_http_error(503), _search_response()]
+        self.assertEqual(utils.search_youtube("test"), [("video-id", "A song")])
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_prints_error_after_final_failure(self, _api_key, get, sleep):
+        get.side_effect = [_http_error(500), _http_error(500), _http_error(500)]
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(utils.search_youtube("test"), [])
+        self.assertEqual(get.call_count, 3)
+        self.assertIn("Error connecting to YouTube API", output.getvalue())
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_does_not_retry_client_error(self, _api_key, get, sleep):
+        get.side_effect = _http_error(404)
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(utils.search_youtube("test"), [])
+        self.assertEqual(get.call_count, 1)
+        sleep.assert_not_called()
+        self.assertIn("Error connecting to YouTube API", output.getvalue())
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_retries_network_error(self, _api_key, get, sleep):
+        get.side_effect = [
+            requests.exceptions.ConnectionError("boom"),
+            _search_response(),
+        ]
+        self.assertEqual(utils.search_youtube("test"), [("video-id", "A song")])
+        self.assertEqual(get.call_count, 2)
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_does_not_retry_client_error(self, _api_key, get, play, sleep):
+        get.side_effect = _http_error(404)
+        output = StringIO()
+        with redirect_stdout(output):
+            utils.play_playlist("playlist-id")
+        self.assertEqual(get.call_count, 1)
+        sleep.assert_not_called()
+        play.assert_not_called()
+        self.assertIn("Error fetching playlist", output.getvalue())
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_prints_error_after_final_failure(self, _api_key, get, play, sleep):
+        get.side_effect = [_http_error(500), _http_error(500), _http_error(500)]
+        output = StringIO()
+        with redirect_stdout(output):
+            utils.play_playlist("playlist-id")
+        self.assertEqual(get.call_count, 3)
+        play.assert_not_called()
+        self.assertIn("Error fetching playlist", output.getvalue())
+
+
+class PlaylistBehaviourTests(unittest.TestCase):
+    def _two_track_response(self):
+        response = Mock()
+        response.json.return_value = {
+            "items": [
+                {"snippet": {"title": "One", "resourceId": {"videoId": "video-1"}}},
+                {"snippet": {"title": "Two", "resourceId": {"videoId": "video-2"}}},
+            ]
+        }
+        return response
+
+    @patch("ytap.utils._read_text_line")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_without_confirm_never_prompts(self, _api_key, get, play, read):
+        get.return_value = self._two_track_response()
+        utils.play_playlist("playlist-id", confirm=False, player="vlc")
+        read.assert_not_called()
+        self.assertEqual(
+            play.call_args_list,
+            [
+                unittest.mock.call("video-1", "One", loop=False, player="vlc"),
+                unittest.mock.call("video-2", "Two", loop=False, player="vlc"),
+            ],
+        )
+
+    @patch("ytap.utils._read_text_line", return_value="n")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_confirm_declined_plays_nothing(self, _api_key, get, play, _read):
+        get.return_value = self._two_track_response()
+        utils.play_playlist("playlist-id")
+        play.assert_not_called()
+
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_confirm_timeout_plays_nothing(self, _api_key, get, play, _read):
+        get.return_value = self._two_track_response()
+        utils.play_playlist("playlist-id")
+        play.assert_not_called()
+
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_loop_replays_whole_playlist(self, _api_key, get, play):
+        get.return_value = self._two_track_response()
+        play.side_effect = [None, None, KeyboardInterrupt]
+        with self.assertRaises(KeyboardInterrupt):
+            utils.play_playlist("playlist-id", loop=True, confirm=False)
+        self.assertEqual(play.call_count, 3)
+        self.assertEqual(
+            play.call_args_list[2],
+            unittest.mock.call("video-1", "One", loop=False, player=None),
+        )
+
+
+class PromptTimeoutTests(unittest.TestCase):
+    @patch("ytap.utils._make_key_reader", return_value=(lambda: None, lambda: None))
+    def test_read_text_line_raises_input_timeout(self, _keys):
+        with self.assertRaises(utils.InputTimeout):
+            utils._read_text_line("Prompt: ", timeout=0.05)
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    def test_search_query_timeout_is_no_input(self, _read, _which):
+        self.assertEqual(utils.get_search_query(), "")
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    def test_selection_timeout_selects_nothing(self, _read, _which):
+        self.assertIsNone(utils.select_option("Title (video-id)", "Choose:"))
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    def test_menu_timeout_quits_cleanly(self, _read, _which):
+        # stdout is redirected: the menu prints emoji, which the
+        # Windows CI console encoding (cp1252) cannot encode.
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                utils.show_menu()
 
 
 if __name__ == "__main__":

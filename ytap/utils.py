@@ -24,6 +24,10 @@ from .config import load_api_key
 SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 PLAYLIST_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 
+# Players Ytap can drive silently from the terminal. Single source
+# of truth: argparse choices and _player_order both read this.
+SUPPORTED_PLAYERS = ("mpv", "vlc")
+
 # YouTube video IDs are exactly 11 characters: letters, digits, hyphens, underscores.
 YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -31,6 +35,32 @@ YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 def _validate_video_id(video_id):
     """Return True if *video_id* looks like a valid YouTube video ID."""
     return bool(video_id) and YOUTUBE_VIDEO_ID_RE.match(video_id) is not None
+
+
+def _api_get(url, params):
+    """GET *url* with up to 3 attempts; return (response, error).
+
+    Only failures that can plausibly succeed on a second try are
+    retried: network errors (no HTTP status) and server errors
+    (5xx), with 1s then 2s backoff. Client errors (4xx) fail fast.
+    On success returns (response, None); after the final attempt
+    returns (None, last_error) so the caller can report it.
+    """
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = requests.get(url, params=params, timeout=15)
+            response.raise_for_status()
+            return response, None
+        except requests.exceptions.RequestException as error:
+            last_error = error
+            status = getattr(error.response, "status_code", None)
+            retryable = status is None or status >= 500
+            if retryable and attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+            break
+    return None, last_error
 
 
 def search_youtube(query, search_type="video", event_type=None):
@@ -49,28 +79,17 @@ def search_youtube(query, search_type="video", event_type=None):
     if event_type:
         params["eventType"] = event_type
 
-    last_error = None
-    for attempt in range(3):
-        try:
-            response = requests.get(SEARCH_URL, params=params, timeout=15)
-            response.raise_for_status()
-            items = response.json().get("items", [])
-            id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
-            return [
-                (item["id"][id_key], html.unescape(item["snippet"]["title"]))
-                for item in items
-                if id_key in item.get("id", {})
-            ]
-        except requests.exceptions.RequestException as error:
-            last_error = error
-            status = getattr(error.response, "status_code", None)
-            retryable = status is None or status >= 500
-            if retryable and attempt < 2:
-                time.sleep(1 + attempt)
-                continue
-        break
-        print(f"Error connecting to YouTube API: {last_error}")
-    return []
+    response, error = _api_get(SEARCH_URL, params)
+    if response is None:
+        print(f"Error connecting to YouTube API: {error}")
+        return []
+    items = response.json().get("items", [])
+    id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
+    return [
+        (item["id"][id_key], html.unescape(item["snippet"]["title"]))
+        for item in items
+        if id_key in item.get("id", {})
+    ]
 
 
 def _read_line(prompt):
@@ -87,6 +106,16 @@ def _read_line(prompt):
     return raw
 
 
+class InputTimeout(Exception):
+    """No key was pressed within a prompt's timeout window."""
+
+
+# Generous idle limit for interactive prompts: long enough that a
+# user reading or thinking is never cut off, short enough that a
+# hung or non-interactive terminal cannot block Ytap forever.
+PROMPT_TIMEOUT_SECONDS = 600
+
+
 def _read_text_line(prompt, timeout=None):
     """Read one line of text key by key when a console reader exists.
 
@@ -98,8 +127,10 @@ def _read_text_line(prompt, timeout=None):
     Backspace and echo are handled here.
 
     If *timeout* (in seconds) is given and no key is pressed within
-    that window, KeyboardInterrupt is raised so the caller is not
-    blocked forever in a non-interactive or hung terminal.
+    that window, InputTimeout is raised so the caller can treat it
+    as "no input" instead of blocking forever in a non-interactive
+    or hung terminal. The timeout only applies on the key-reader
+    path; the input() fallback cannot be timed out.
     """
     read_key, close_keys = _make_key_reader()
     if read_key is None:
@@ -113,7 +144,7 @@ def _read_text_line(prompt, timeout=None):
     try:
         while True:
             if deadline is not None and time.monotonic() > deadline:
-                raise KeyboardInterrupt
+                raise InputTimeout
             key = read_key()
             if key is None:
                 time.sleep(0.02)
@@ -149,13 +180,21 @@ def _selected_value(option):
 def select_option(options, prompt):
     fzf_path = shutil.which("fzf")
     if fzf_path:
-        result = subprocess.run(
-            [fzf_path, "--prompt", prompt],
-            input=options,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [fzf_path, "--prompt", prompt],
+                input=options,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PROMPT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            # Same idle guard as the numbered prompts: a timeout is
+            # "no input", distinct from Esc/Ctrl+C (returncode 130),
+            # so callers can tell an idle terminal from a user who
+            # deliberately cancelled.
+            raise InputTimeout from None
         if result.returncode == 130:
             # Ctrl+C inside fzf: quit Ytap, do not fall back to a menu.
             raise KeyboardInterrupt
@@ -167,7 +206,11 @@ def select_option(options, prompt):
     for index, option in enumerate(options_list, 1):
         print(f"{index}. {option}")
     try:
-        choice = int(_read_text_line(f"{prompt} (1-{len(options_list)}): "))
+        choice = int(
+            _read_text_line(f"{prompt} (1-{len(options_list)}): ", timeout=PROMPT_TIMEOUT_SECONDS)
+        )
+    except InputTimeout:
+        return None
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1222,31 +1265,52 @@ def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     return _drive_playback(process, driver, "VLC")
 
 
-def _player_order():
-    # YTAP_PLAYER=mpv|vlc forces one player (useful to test the
-    # other player's path, or to pin a preference).
-    forced = os.environ.get("YTAP_PLAYER", "").strip().lower()
-    if forced == "mpv":
-        return (("mpv", get_mpv_path, play_audio_with_mpv),)
-    if forced == "vlc":
-        return (("vlc", get_vlc_path, play_audio_with_vlc),)
-    # Default order: VLC first on Windows, mpv first elsewhere, each
-    # falling back to the other when it is not installed. Both
-    # players run silently under Ytap's terminal UI (mpv via IPC,
-    # VLC via HTTP), so the order is a preference, not a workaround.
-    if os.name == "nt":
-        return (
-            ("vlc", get_vlc_path, play_audio_with_vlc),
-            ("mpv", get_mpv_path, play_audio_with_mpv),
-        )
-    return (
-        ("mpv", get_mpv_path, play_audio_with_mpv),
-        ("vlc", get_vlc_path, play_audio_with_vlc),
+def _player_registry():
+    """Player registry: name -> (path getter, play function).
+
+    Keyed by SUPPORTED_PLAYERS, the single source of truth argparse
+    also reads. Built per call so the entries always resolve to the
+    module's current functions.
+    """
+    return {
+        "mpv": (get_mpv_path, play_audio_with_mpv),
+        "vlc": (get_vlc_path, play_audio_with_vlc),
+    }
+
+
+# Adding a player to SUPPORTED_PLAYERS without a registry entry (or
+# the reverse) fails loudly at import instead of silently falling
+# back to the default order.
+if set(_player_registry()) != set(SUPPORTED_PLAYERS):
+    raise RuntimeError(
+        "SUPPORTED_PLAYERS and the player registry disagree: "
+        f"{sorted(SUPPORTED_PLAYERS)} vs {sorted(_player_registry())}"
     )
 
 
-def play_audio(video_id, title, loop=False):
-    players = [(name, play) for name, get_path, play in _player_order() if get_path()]
+def _player_order(player=None):
+    registry = _player_registry()
+    # An explicit player (the --player flag) forces one player;
+    # YTAP_PLAYER=mpv|vlc is the fallback default when no flag was
+    # given (useful to test the other player's path, or to pin a
+    # preference).
+    forced = (player or os.environ.get("YTAP_PLAYER", "")).strip().lower()
+    if forced in registry:
+        names = (forced,)
+    elif os.name == "nt":
+        # Default order: VLC first on Windows, mpv first elsewhere,
+        # each falling back to the other when it is not installed.
+        # Both players run silently under Ytap's terminal UI (mpv
+        # via IPC, VLC via HTTP), so the order is a preference, not
+        # a workaround.
+        names = tuple(reversed(SUPPORTED_PLAYERS))
+    else:
+        names = SUPPORTED_PLAYERS
+    return tuple((name, *registry[name]) for name in names)
+
+
+def play_audio(video_id, title, loop=False, player=None):
+    players = [(name, play) for name, get_path, play in _player_order(player) if get_path()]
     if not players:
         print("No supported player found. Install mpv or VLC to play audio.")
         return False
@@ -1260,7 +1324,7 @@ def play_audio(video_id, title, loop=False):
     return False
 
 
-def play_playlist(playlist_id, loop=False):
+def play_playlist(playlist_id, loop=False, confirm=True, player=None):
     api_key = load_api_key()
     if not api_key:
         print("No YouTube API key configured. Run 'ytap configure' first.")
@@ -1272,21 +1336,11 @@ def play_playlist(playlist_id, loop=False):
         "key": api_key,
         "maxResults": 50,
     }
-    last_error = None
-    for attempt in range(3):
-        try:
-            response = requests.get(PLAYLIST_URL, params=params, timeout=15)
-            response.raise_for_status()
-            items = response.json().get("items", [])
-        except requests.exceptions.RequestException as error:
-            last_error = error
-            if attempt < 2:
-                time.sleep(1 + attempt)
-                continue
-        break
-    else:
-        print(f"Error fetching playlist: {last_error}")
+    response, error = _api_get(PLAYLIST_URL, params)
+    if response is None:
+        print(f"Error fetching playlist: {error}")
         return
+    items = response.json().get("items", [])
 
     videos = [
         (
@@ -1304,13 +1358,21 @@ def play_playlist(playlist_id, loop=False):
     print("Videos in the playlist:")
     for _, title in videos:
         print(title)
-    if _read_text_line("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
-        return
+    if confirm:
+        try:
+            answer = _read_text_line(
+                "Do you want to play this playlist? (y/n): ",
+                timeout=PROMPT_TIMEOUT_SECONDS,
+            )
+        except InputTimeout:
+            return
+        if answer.strip().lower() != "y":
+            return
 
     while True:
         for video_id, title in videos:
             print(f"Now Playing: {title}")
-            play_audio(video_id, title, loop=False)
+            play_audio(video_id, title, loop=False, player=player)
         if not loop:
             break
 
@@ -1324,7 +1386,13 @@ def show_menu():
     }
     if shutil.which("fzf"):
         options = "\n".join(menu_options.values())
-        selected_option = select_option(options, "Select an option: ")
+        try:
+            selected_option = select_option(options, "Select an option: ")
+        except InputTimeout:
+            # Idle at the main menu: same clean quit as the numbered
+            # path, instead of looping on "Invalid option".
+            print("\nNo input received for a while.")
+            raise KeyboardInterrupt from None
         for number, label in menu_options.items():
             if selected_option == str(number) or selected_option == label:
                 return str(number)
@@ -1334,7 +1402,12 @@ def show_menu():
     for number, label in menu_options.items():
         print(f"{number}. {label}")
     try:
-        choice = int(_read_text_line("Select an option (1-4): "))
+        choice = int(_read_text_line("Select an option (1-4): ", timeout=PROMPT_TIMEOUT_SECONDS))
+    except InputTimeout:
+        # Idle at the main menu: there is no "back" to fall back to,
+        # so quit cleanly through the usual Ctrl+C path.
+        print("\nNo input received for a while.")
+        raise KeyboardInterrupt from None
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1364,28 +1437,38 @@ Playback is silent and fully terminal-based (mpv or VLC):
   Ctrl+C       Quit Ytap
 """
     )
-    _read_text_line("Press Enter to continue...")
+    try:
+        _read_text_line("Press Enter to continue...", timeout=PROMPT_TIMEOUT_SECONDS)
+    except InputTimeout:
+        pass
     console.clear()
 
 
 def get_search_query():
     fzf_path = shutil.which("fzf")
     if fzf_path:
-        result = subprocess.run(
-            [
-                fzf_path,
-                "--print-query",
-                "--prompt",
-                "Enter search query: ",
-                "--header",
-                "YouTube Audio Player",
-            ],
-            input="",
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    fzf_path,
+                    "--print-query",
+                    "--prompt",
+                    "Enter search query: ",
+                    "--header",
+                    "YouTube Audio Player",
+                ],
+                input="",
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PROMPT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return ""
         if result.stdout:
             return result.stdout.splitlines()[0].strip()
         return ""
-    return _read_text_line("Enter search query: ").strip()
+    try:
+        return _read_text_line("Enter search query: ", timeout=PROMPT_TIMEOUT_SECONDS).strip()
+    except InputTimeout:
+        return ""
