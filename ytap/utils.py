@@ -24,6 +24,10 @@ from .config import load_api_key
 SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 PLAYLIST_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 
+# Safety cap for playlist pagination: the API returns 50 tracks per
+# page, and a runaway playlist must not page forever.
+PLAYLIST_MAX_TRACKS = 500
+
 # Players Ytap can drive silently from the terminal. Single source
 # of truth: argparse choices and _player_order both read this.
 SUPPORTED_PLAYERS = ("mpv", "vlc")
@@ -315,7 +319,8 @@ def get_vlc_path():
         path = os.path.expandvars(os.path.expanduser(configured_path))
         if os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)):
             return path
-        return None
+        # A stale YTAP_VLC_PATH must not silently disable VLC:
+        # fall through to the normal PATH / Program Files search.
 
     vlc_path = shutil.which("vlc")
     if vlc_path:
@@ -1336,11 +1341,24 @@ def play_playlist(playlist_id, loop=False, confirm=True, player=None):
         "key": api_key,
         "maxResults": 50,
     }
-    response, error = _api_get(PLAYLIST_URL, params)
-    if response is None:
-        print(f"Error fetching playlist: {error}")
-        return
-    items = response.json().get("items", [])
+    items = []
+    while True:
+        response, error = _api_get(PLAYLIST_URL, params)
+        if response is None:
+            if not items:
+                print(f"Error fetching playlist: {error}")
+                return
+            # A later page failed after retries: report it, but
+            # still play the tracks already fetched.
+            print(f"Error fetching the rest of the playlist: {error}")
+            break
+        payload = response.json()
+        items.extend(payload.get("items", []))
+        page_token = payload.get("nextPageToken")
+        if not page_token or len(items) >= PLAYLIST_MAX_TRACKS:
+            break
+        params["pageToken"] = page_token
+    items = items[:PLAYLIST_MAX_TRACKS]
 
     videos = [
         (
@@ -1465,7 +1483,14 @@ def get_search_query():
             )
         except subprocess.TimeoutExpired:
             return ""
-        if result.stdout:
+        if result.returncode == 130:
+            # Ctrl+C (or Esc) inside fzf: quit Ytap. --print-query
+            # still prints the typed query on abort, so without this
+            # check the abort would launch a search instead.
+            raise KeyboardInterrupt
+        if result.returncode in (0, 1) and result.stdout:
+            # 0 = match selected, 1 = Enter pressed with no match:
+            # either way the first printed line is the typed query.
             return result.stdout.splitlines()[0].strip()
         return ""
     try:

@@ -70,6 +70,26 @@ class UtilsTests(unittest.TestCase):
             self.assertFalse(utils.is_mpv_installed())
             self.assertFalse(utils.is_vlc_installed())
 
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/vlc")
+    def test_invalid_vlc_env_path_falls_back_to_path_search(self, _which):
+        # A stale YTAP_VLC_PATH must not silently disable VLC when a
+        # working vlc is on PATH.
+        with patch.dict("os.environ", {"YTAP_VLC_PATH": "/nonexistent/vlc"}):
+            self.assertEqual(utils.get_vlc_path(), "/usr/bin/vlc")
+
+    def test_valid_vlc_env_path_wins_over_path_search(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(delete=False) as fake_vlc:
+            fake_path = fake_vlc.name
+        os.chmod(fake_path, 0o755)
+        try:
+            with patch.dict("os.environ", {"YTAP_VLC_PATH": fake_path}):
+                with patch("ytap.utils.shutil.which", return_value="/usr/bin/vlc"):
+                    self.assertEqual(utils.get_vlc_path(), fake_path)
+        finally:
+            os.unlink(fake_path)
+
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_candidates", return_value=[])
     @patch("ytap.utils.shutil.which", return_value=None)
@@ -479,6 +499,25 @@ class UtilsTests(unittest.TestCase):
         run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
         self.assertEqual(utils.get_search_query(), "")
 
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_search_query_ctrl_c_quits(self, _which, run):
+        # --print-query makes fzf print the typed query even when the
+        # user aborts with Ctrl+C (returncode 130): the abort must
+        # quit Ytap, not launch a search for the half-typed query.
+        run.return_value = Mock(returncode=130, stdout="lofi\n")
+        with self.assertRaises(KeyboardInterrupt):
+            utils.get_search_query()
+
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_search_query_error_is_no_input(self, _which, run):
+        # Returncode 2 is an fzf error: no query, no search. (Returncode
+        # 1 is the normal "Enter pressed, no match" path and still
+        # returns the query — see test_fzf_query_is_passed_without_a_shell.)
+        run.return_value = Mock(returncode=2, stdout="")
+        self.assertEqual(utils.get_search_query(), "")
+
     def test_win_key_from_record(self):
         self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")
         self.assertEqual(utils._win_key_from_record(0x27, "", True), "RIGHT")
@@ -758,6 +797,72 @@ class PlaylistBehaviourTests(unittest.TestCase):
         get.return_value = self._two_track_response()
         utils.play_playlist("playlist-id")
         play.assert_not_called()
+
+    def _page_response(self, video_ids, next_token=None):
+        response = Mock()
+        payload = {
+            "items": [
+                {"snippet": {"title": f"Song {video_id}", "resourceId": {"videoId": video_id}}}
+                for video_id in video_ids
+            ]
+        }
+        if next_token is not None:
+            payload["nextPageToken"] = next_token
+        response.json.return_value = payload
+        return response
+
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_follows_next_page_token(self, _api_key, get, play):
+        # Playlists longer than one API page (50 tracks) must not be
+        # silently truncated: follow nextPageToken to the end.
+        get.side_effect = [
+            self._page_response(["video-1", "video-2"], next_token="tok-2"),
+            self._page_response(["video-3"]),
+        ]
+        utils.play_playlist("playlist-id", confirm=False)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args_list[1].kwargs["params"]["pageToken"], "tok-2")
+        self.assertEqual(
+            play.call_args_list,
+            [
+                unittest.mock.call("video-1", "Song video-1", loop=False, player=None),
+                unittest.mock.call("video-2", "Song video-2", loop=False, player=None),
+                unittest.mock.call("video-3", "Song video-3", loop=False, player=None),
+            ],
+        )
+
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_pagination_stops_at_safety_cap(self, _api_key, get, play):
+        # A playlist that keeps offering pages is fetched up to the
+        # safety cap, not forever.
+        page = [f"video-{index}" for index in range(50)]
+        get.side_effect = [
+            self._page_response(page, next_token=f"tok-{index}") for index in range(20)
+        ]
+        utils.play_playlist("playlist-id", confirm=False)
+        self.assertEqual(play.call_count, utils.PLAYLIST_MAX_TRACKS)
+        self.assertEqual(get.call_count, utils.PLAYLIST_MAX_TRACKS // 50)
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_later_page_failure_plays_fetched_tracks(self, _api_key, get, play, _sleep):
+        # If a later page fails after retries, the tracks already
+        # fetched still play, and the error is reported.
+        get.side_effect = [
+            self._page_response(["video-1", "video-2"], next_token="tok-2"),
+            _http_error(404),
+        ]
+        output = StringIO()
+        with redirect_stdout(output):
+            utils.play_playlist("playlist-id", confirm=False)
+        self.assertEqual(play.call_count, 2)
+        self.assertIn("Error fetching the rest of the playlist", output.getvalue())
 
     @patch("ytap.utils.play_audio")
     @patch("ytap.utils.requests.get")
