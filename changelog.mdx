@@ -1,12 +1,37 @@
 ---
 title: "Changelog"
-description: "Recent Ytap releases. The current version on PyPI is 3.2.1."
+description: "Recent Ytap releases. The current version on PyPI is 3.2.2."
 ---
 
-The current version on [PyPI](https://pypi.org/project/ytap/) is **3.2.1**.
+The current version on [PyPI](https://pypi.org/project/ytap/) is **3.2.2**.
 The full, up-to-date changelog lives in
 [CHANGELOG.md](https://github.com/Mathieux83/Ytap/blob/main/CHANGELOG.md)
 on GitHub; the highlights below are copied from it.
+
+## 3.2.2 — 2026-12-18
+
+### Fixed
+
+- YouTube API errors are reported again instead of looking like
+  "No videos found"; playlist fetching no longer retries 4xx errors or
+  crashes after three failed attempts.
+- `--playlist` is truly non-interactive (no confirmation prompt), and
+  playlists longer than 50 tracks now play in full (paginated fetching).
+- Prompts (including fzf) get a 600s idle guard; Ctrl+C in the fzf search
+  prompt quits the application.
+- An invalid `YTAP_VLC_PATH` falls back to searching `PATH` and the
+  standard Windows installation folders.
+
+### Changed
+
+- `--player` is an explicit parameter (no environment mutation);
+  `--query` and `--playlist` are mutually exclusive.
+- CI: the Release workflow reuses the Tests workflow.
+
+### Added
+
+- This documentation site, and tests for the CLI dispatch, retry
+  filtering, playlist behaviour, and prompt timeouts.
 
 ## 3.2.1 — 2026-12-15
 
