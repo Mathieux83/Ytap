@@ -547,6 +547,19 @@ class UtilsTests(unittest.TestCase):
                 order = utils._player_order()
         self.assertEqual([name for name, _get, _play in order], ["vlc", "mpv"])
 
+    def test_explicit_player_overrides_env(self):
+        with patch.dict("os.environ", {"YTAP_PLAYER": "mpv"}):
+            order = utils._player_order("vlc")
+        self.assertEqual([name for name, _get, _play in order], ["vlc"])
+
+    def test_explicit_player_is_case_insensitive(self):
+        with patch.dict("os.environ", {}, clear=True):
+            order = utils._player_order("MPV")
+        self.assertEqual([name for name, _get, _play in order], ["mpv"])
+
+    def test_supported_players_is_the_single_source_of_truth(self):
+        self.assertEqual(utils.SUPPORTED_PLAYERS, ("mpv", "vlc"))
+
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_path", return_value=None)
     def test_play_audio_reports_when_no_player_installed(self, _mpv_path, _vlc_path):
@@ -572,7 +585,7 @@ class UtilsTests(unittest.TestCase):
             ]
         }
         utils.play_playlist("playlist-id")
-        play.assert_called_once_with("video-id", "A song", loop=False)
+        play.assert_called_once_with("video-id", "A song", loop=False, player=None)
 
     @patch("ytap.utils.subprocess.run")
     @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")

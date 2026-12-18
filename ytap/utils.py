@@ -24,6 +24,10 @@ from .config import load_api_key
 SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 PLAYLIST_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 
+# Players Ytap can drive silently from the terminal. Single source
+# of truth: argparse choices and _player_order both read this.
+SUPPORTED_PLAYERS = ("mpv", "vlc")
+
 # YouTube video IDs are exactly 11 characters: letters, digits, hyphens, underscores.
 YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -1237,31 +1241,29 @@ def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     return _drive_playback(process, driver, "VLC")
 
 
-def _player_order():
-    # YTAP_PLAYER=mpv|vlc forces one player (useful to test the
-    # other player's path, or to pin a preference).
-    forced = os.environ.get("YTAP_PLAYER", "").strip().lower()
-    if forced == "mpv":
-        return (("mpv", get_mpv_path, play_audio_with_mpv),)
-    if forced == "vlc":
-        return (("vlc", get_vlc_path, play_audio_with_vlc),)
+def _player_order(player=None):
+    players = {
+        "mpv": ("mpv", get_mpv_path, play_audio_with_mpv),
+        "vlc": ("vlc", get_vlc_path, play_audio_with_vlc),
+    }
+    # An explicit player (the --player flag) forces one player;
+    # YTAP_PLAYER=mpv|vlc is the fallback default when no flag was
+    # given (useful to test the other player's path, or to pin a
+    # preference).
+    forced = (player or os.environ.get("YTAP_PLAYER", "")).strip().lower()
+    if forced in players:
+        return (players[forced],)
     # Default order: VLC first on Windows, mpv first elsewhere, each
     # falling back to the other when it is not installed. Both
     # players run silently under Ytap's terminal UI (mpv via IPC,
     # VLC via HTTP), so the order is a preference, not a workaround.
     if os.name == "nt":
-        return (
-            ("vlc", get_vlc_path, play_audio_with_vlc),
-            ("mpv", get_mpv_path, play_audio_with_mpv),
-        )
-    return (
-        ("mpv", get_mpv_path, play_audio_with_mpv),
-        ("vlc", get_vlc_path, play_audio_with_vlc),
-    )
+        return (players["vlc"], players["mpv"])
+    return (players["mpv"], players["vlc"])
 
 
-def play_audio(video_id, title, loop=False):
-    players = [(name, play) for name, get_path, play in _player_order() if get_path()]
+def play_audio(video_id, title, loop=False, player=None):
+    players = [(name, play) for name, get_path, play in _player_order(player) if get_path()]
     if not players:
         print("No supported player found. Install mpv or VLC to play audio.")
         return False
@@ -1275,7 +1277,7 @@ def play_audio(video_id, title, loop=False):
     return False
 
 
-def play_playlist(playlist_id, loop=False):
+def play_playlist(playlist_id, loop=False, player=None):
     api_key = load_api_key()
     if not api_key:
         print("No YouTube API key configured. Run 'ytap configure' first.")
@@ -1315,7 +1317,7 @@ def play_playlist(playlist_id, loop=False):
     while True:
         for video_id, title in videos:
             print(f"Now Playing: {title}")
-            play_audio(video_id, title, loop=False)
+            play_audio(video_id, title, loop=False, player=player)
         if not loop:
             break
 
