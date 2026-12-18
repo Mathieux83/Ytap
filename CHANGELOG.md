@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.2.2] - 2026-12-18
 
 ### Fixed
 
@@ -19,6 +19,12 @@
 - The fzf prompts get the same 600s idle guard: an idle fzf at the main
   menu quits cleanly (it previously looped on "Invalid option" or
   blocked forever), while Esc/Ctrl+C in fzf keeps its current meaning
+- Ctrl+C in the fzf search prompt quits the application, like everywhere
+  else
+- An invalid `YTAP_VLC_PATH` no longer disables VLC detection: Ytap falls
+  back to searching `PATH` and the standard Windows installation folders
+- Playlists longer than 50 tracks now play in full: playlist items are
+  fetched with pagination instead of a single 50-item page
 
 ### Changed
 
@@ -30,12 +36,22 @@
   an argparse error instead of `--query` silently winning
 - CI: the Release workflow reuses the Tests workflow (`workflow_call`)
   instead of duplicating the lint and matrix test jobs
+- CONTRIBUTING "Releasing" section rewritten to describe the actual
+  Trusted Publishing (OIDC) setup instead of a `PYPI_TOKEN` secret
+- README Development section aligned with CONTRIBUTING (dev extras, ruff
+  checks, tests before PR); user docs now spell out `--version`, exit
+  codes, the 20-result search limit, playlist IDs vs URLs, and the
+  `q`/Esc/Ctrl+C behaviours in direct CLI mode
+- `uv.lock` regenerated for 3.2.2; the Python 3.14 classifier was dropped
+  (the CI matrix covers 3.11–3.13)
 
 ### Added
 
 - Tests for the CLI dispatch (`--query`/`--playlist`/`--player`/`--loop`),
   API retry filtering, playlist loop/confirmation behaviour, and prompt
   timeouts
+- Mintlify documentation site (https://star-lore.mintlify.app):
+  introduction, usage, and changelog pages built from the README
 
 ## [3.2.1] - 2026-12-15
 
@@ -52,7 +68,7 @@
 - CLI arguments: `--query`, `--playlist`, `--player`, `--loop` for non-interactive use
 - `_validate_video_id()`: YouTube video ID validation before calling yt-dlp
 - `_read_text_line(timeout=...)`: optional timeout parameter for prompt reads
-  (the prompts only started passing it in Unreleased above)
+  (the prompts only started passing it in 3.2.2)
 - Retry logic (3 attempts with backoff) on YouTube API requests
   (`search_youtube`, `play_playlist`); search retries skip 4xx client errors
 - Ruff linting and formatting configuration

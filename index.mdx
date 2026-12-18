@@ -39,9 +39,12 @@ uv tool install ytap
 - Python 3.11 or newer (with pip).
 - Either mpv or VLC, installed separately. On Linux, use your distribution's
   package manager (for example `sudo apt install python3 python3-pip mpv` on
-  Debian/Ubuntu). On Windows, make sure the player's executable is on `PATH`;
-  for VLC installed in a non-standard location, set `YTAP_VLC_PATH` to the
-  executable path.
+  Debian/Ubuntu). On Windows, mpv's executable must be on `PATH`; VLC is
+  detected automatically in the standard installation folders
+  (`Program Files\VideoLAN\VLC`), so it does not need to be on `PATH`. For
+  VLC installed in a non-standard location, set `YTAP_VLC_PATH` to the
+  executable path (if that path is invalid, Ytap falls back to searching
+  `PATH` and the standard folders).
 - `fzf` is optional: install it if you want its interactive selection
   interface; it is not required.
 

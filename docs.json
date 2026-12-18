@@ -1,1 +1,46 @@
-{"$schema":"https://mintlify.com/docs.json","colors":{"dark":"#CC0000","light":"#FF4D4D","primary":"#FF0000"},"description":"Ytap — search YouTube and play audio from your terminal, silently, with mpv or VLC. Linux and Windows.","footer":{"socials":{"github":"https://github.com/Mathieux83/Ytap"}},"name":"Ytap","navbar":{"links":[{"href":"https://pypi.org/project/ytap/","label":"PyPI"}],"primary":{"href":"https://github.com/Mathieux83/Ytap","label":"GitHub","type":"button"}},"navigation":{"groups":[{"group":"Getting started","pages":["index","usage"]},{"group":"Project","pages":["changelog"]}]},"theme":"mint"}
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "colors": {
+    "dark": "#CC0000",
+    "light": "#FF4D4D",
+    "primary": "#FF0000"
+  },
+  "description": "Ytap — search YouTube and play audio from your terminal, silently, with mpv or VLC. Linux and Windows.",
+  "footer": {
+    "socials": {
+      "github": "https://github.com/Mathieux83/Ytap"
+    }
+  },
+  "name": "Ytap",
+  "navbar": {
+    "links": [
+      {
+        "href": "https://pypi.org/project/ytap/",
+        "label": "PyPI"
+      }
+    ],
+    "primary": {
+      "href": "https://github.com/Mathieux83/Ytap",
+      "label": "GitHub",
+      "type": "button"
+    }
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Getting started",
+        "pages": [
+          "index",
+          "usage"
+        ]
+      },
+      {
+        "group": "Project",
+        "pages": [
+          "changelog"
+        ]
+      }
+    ]
+  },
+  "theme": "mint"
+}
