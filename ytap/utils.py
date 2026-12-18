@@ -180,13 +180,21 @@ def _selected_value(option):
 def select_option(options, prompt):
     fzf_path = shutil.which("fzf")
     if fzf_path:
-        result = subprocess.run(
-            [fzf_path, "--prompt", prompt],
-            input=options,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [fzf_path, "--prompt", prompt],
+                input=options,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PROMPT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            # Same idle guard as the numbered prompts: a timeout is
+            # "no input", distinct from Esc/Ctrl+C (returncode 130),
+            # so callers can tell an idle terminal from a user who
+            # deliberately cancelled.
+            raise InputTimeout from None
         if result.returncode == 130:
             # Ctrl+C inside fzf: quit Ytap, do not fall back to a menu.
             raise KeyboardInterrupt
@@ -1257,25 +1265,48 @@ def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     return _drive_playback(process, driver, "VLC")
 
 
-def _player_order(player=None):
-    players = {
-        "mpv": ("mpv", get_mpv_path, play_audio_with_mpv),
-        "vlc": ("vlc", get_vlc_path, play_audio_with_vlc),
+def _player_registry():
+    """Player registry: name -> (path getter, play function).
+
+    Keyed by SUPPORTED_PLAYERS, the single source of truth argparse
+    also reads. Built per call so the entries always resolve to the
+    module's current functions.
+    """
+    return {
+        "mpv": (get_mpv_path, play_audio_with_mpv),
+        "vlc": (get_vlc_path, play_audio_with_vlc),
     }
+
+
+# Adding a player to SUPPORTED_PLAYERS without a registry entry (or
+# the reverse) fails loudly at import instead of silently falling
+# back to the default order.
+if set(_player_registry()) != set(SUPPORTED_PLAYERS):
+    raise RuntimeError(
+        "SUPPORTED_PLAYERS and the player registry disagree: "
+        f"{sorted(SUPPORTED_PLAYERS)} vs {sorted(_player_registry())}"
+    )
+
+
+def _player_order(player=None):
+    registry = _player_registry()
     # An explicit player (the --player flag) forces one player;
     # YTAP_PLAYER=mpv|vlc is the fallback default when no flag was
     # given (useful to test the other player's path, or to pin a
     # preference).
     forced = (player or os.environ.get("YTAP_PLAYER", "")).strip().lower()
-    if forced in players:
-        return (players[forced],)
-    # Default order: VLC first on Windows, mpv first elsewhere, each
-    # falling back to the other when it is not installed. Both
-    # players run silently under Ytap's terminal UI (mpv via IPC,
-    # VLC via HTTP), so the order is a preference, not a workaround.
-    if os.name == "nt":
-        return (players["vlc"], players["mpv"])
-    return (players["mpv"], players["vlc"])
+    if forced in registry:
+        names = (forced,)
+    elif os.name == "nt":
+        # Default order: VLC first on Windows, mpv first elsewhere,
+        # each falling back to the other when it is not installed.
+        # Both players run silently under Ytap's terminal UI (mpv
+        # via IPC, VLC via HTTP), so the order is a preference, not
+        # a workaround.
+        names = tuple(reversed(SUPPORTED_PLAYERS))
+    else:
+        names = SUPPORTED_PLAYERS
+    return tuple((name, *registry[name]) for name in names)
 
 
 def play_audio(video_id, title, loop=False, player=None):
@@ -1355,7 +1386,13 @@ def show_menu():
     }
     if shutil.which("fzf"):
         options = "\n".join(menu_options.values())
-        selected_option = select_option(options, "Select an option: ")
+        try:
+            selected_option = select_option(options, "Select an option: ")
+        except InputTimeout:
+            # Idle at the main menu: same clean quit as the numbered
+            # path, instead of looping on "Invalid option".
+            print("\nNo input received for a while.")
+            raise KeyboardInterrupt from None
         for number, label in menu_options.items():
             if selected_option == str(number) or selected_option == label:
                 return str(number)
@@ -1410,20 +1447,24 @@ Playback is silent and fully terminal-based (mpv or VLC):
 def get_search_query():
     fzf_path = shutil.which("fzf")
     if fzf_path:
-        result = subprocess.run(
-            [
-                fzf_path,
-                "--print-query",
-                "--prompt",
-                "Enter search query: ",
-                "--header",
-                "YouTube Audio Player",
-            ],
-            input="",
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    fzf_path,
+                    "--print-query",
+                    "--prompt",
+                    "Enter search query: ",
+                    "--header",
+                    "YouTube Audio Player",
+                ],
+                input="",
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PROMPT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return ""
         if result.stdout:
             return result.stdout.splitlines()[0].strip()
         return ""

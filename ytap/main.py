@@ -5,6 +5,7 @@ from . import __version__
 from .config import load_api_key, save_api_key
 from .utils import (
     SUPPORTED_PLAYERS,
+    InputTimeout,
     get_search_query,
     play_audio,
     play_playlist,
@@ -41,7 +42,12 @@ def _select_from_results(results, prompt):
     Returns (None, None) when the user selects nothing.
     """
     options = "\n".join(f"{title} ({identifier})" for identifier, title in results)
-    selected_id = select_option(options, prompt)
+    try:
+        selected_id = select_option(options, prompt)
+    except InputTimeout:
+        # Idle selection prompt (fzf path): no selection, back to
+        # the menu — same as the numbered path timing out.
+        return None, None
     if not selected_id:
         return None, None
     title = next(title for identifier, title in results if identifier == selected_id)
@@ -92,7 +98,7 @@ def _run_player(loop=False, player=None):
             print("Invalid option. Please try again.")
 
 
-def main(argv=None):
+def _build_parser():
     parser = argparse.ArgumentParser(prog="ytap", description="Search YouTube and play audio.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("command", nargs="?", choices=("configure",))
@@ -117,7 +123,11 @@ def main(argv=None):
         action="store_true",
         help="Loop the current track or playlist indefinitely.",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = _build_parser().parse_args(argv)
 
     try:
         if args.command == "configure":

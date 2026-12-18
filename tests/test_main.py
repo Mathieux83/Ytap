@@ -7,7 +7,8 @@ from io import StringIO
 from unittest.mock import patch
 
 from ytap import __version__
-from ytap.main import main
+from ytap.main import _select_from_results, main
+from ytap.utils import InputTimeout
 
 
 class MainModuleTests(unittest.TestCase):
@@ -66,6 +67,15 @@ class CliDispatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             main(["--query", "a song", "--playlist", "PL123"])
         self.assertEqual(raised.exception.code, 2)
+
+    @patch("ytap.main.select_option", side_effect=InputTimeout)
+    def test_selection_timeout_selects_nothing(self, _select):
+        # Idle fzf selection: no selection, back to the menu — the
+        # timeout must not escape as an exception or a bogus choice.
+        self.assertEqual(
+            _select_from_results([("video-id", "A song")], "Select a video: "),
+            (None, None),
+        )
 
     @patch("ytap.main.load_api_key", return_value=None)
     def test_missing_api_key_blocks_playback(self, _api_key):

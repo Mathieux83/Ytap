@@ -16,6 +16,9 @@
   `_read_text_line`: a timeout is treated as no input (back to the menu,
   playlist not started), and an idle main menu quits cleanly instead of
   blocking forever
+- The fzf prompts get the same 600s idle guard: an idle fzf at the main
+  menu quits cleanly (it previously looped on "Invalid option" or
+  blocked forever), while Esc/Ctrl+C in fzf keeps its current meaning
 
 ### Changed
 

@@ -453,6 +453,32 @@ class UtilsTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             utils.select_option("A song (video-id)", "Select a video: ")
 
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_timeout_is_no_input_not_cancel(self, _which, run):
+        # An idle fzf must hit the same 600s guard as the numbered
+        # prompts, and surface as InputTimeout — distinct from
+        # Esc/Ctrl+C (returncode 130) so callers can tell an idle
+        # terminal from a deliberate cancel.
+        run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
+        with self.assertRaises(utils.InputTimeout):
+            utils.select_option("A song (video-id)", "Select a video: ")
+        self.assertEqual(run.call_args.kwargs["timeout"], utils.PROMPT_TIMEOUT_SECONDS)
+
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_menu_timeout_quits_cleanly(self, _which, run):
+        run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                utils.show_menu()
+
+    @patch("ytap.utils.subprocess.run")
+    @patch("ytap.utils.shutil.which", return_value="/usr/bin/fzf")
+    def test_fzf_search_query_timeout_is_no_input(self, _which, run):
+        run.side_effect = utils.subprocess.TimeoutExpired(cmd="fzf", timeout=600)
+        self.assertEqual(utils.get_search_query(), "")
+
     def test_win_key_from_record(self):
         self.assertEqual(utils._win_key_from_record(0x25, "", True), "LEFT")
         self.assertEqual(utils._win_key_from_record(0x27, "", True), "RIGHT")
@@ -558,7 +584,26 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual([name for name, _get, _play in order], ["mpv"])
 
     def test_supported_players_is_the_single_source_of_truth(self):
-        self.assertEqual(utils.SUPPORTED_PLAYERS, ("mpv", "vlc"))
+        # The property, not the literal value: argparse --player
+        # choices and the playback registry both derive from
+        # SUPPORTED_PLAYERS, so adding a player to the constant is
+        # enough to wire it everywhere (and the import-time check
+        # in utils fails loudly if the registry disagrees).
+        from ytap.main import _build_parser
+
+        player_action = next(
+            action for action in _build_parser()._actions if action.dest == "player"
+        )
+        self.assertEqual(tuple(player_action.choices), utils.SUPPORTED_PLAYERS)
+        registry = utils._player_registry()
+        self.assertEqual(set(registry), set(utils.SUPPORTED_PLAYERS))
+        for name in utils.SUPPORTED_PLAYERS:
+            get_path, play = registry[name]
+            self.assertIs(get_path, getattr(utils, f"get_{name}_path"))
+            self.assertIs(play, getattr(utils, f"play_audio_with_{name}"))
+            with patch.dict("os.environ", {}, clear=True):
+                order = utils._player_order(name)
+            self.assertEqual([entry[0] for entry in order], [name])
 
     @patch("ytap.utils.get_vlc_path", return_value=None)
     @patch("ytap.utils.get_mpv_path", return_value=None)
