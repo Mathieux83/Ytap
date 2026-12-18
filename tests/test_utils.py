@@ -4,7 +4,31 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, mock_open, patch
 
+import requests
+
 from ytap import utils
+
+
+def _http_error(status):
+    error = requests.exceptions.HTTPError(f"HTTP {status}")
+    error.response = Mock(status_code=status)
+    return error
+
+
+def _search_response():
+    response = Mock()
+    response.json.return_value = {
+        "items": [{"id": {"videoId": "video-id"}, "snippet": {"title": "A song"}}]
+    }
+    return response
+
+
+def _playlist_response():
+    response = Mock()
+    response.json.return_value = {
+        "items": [{"snippet": {"title": "A song", "resourceId": {"videoId": "video-id"}}}]
+    }
+    return response
 
 
 class UtilsTests(unittest.TestCase):
@@ -558,6 +582,78 @@ class UtilsTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][0], "/usr/bin/fzf")
         self.assertEqual(run.call_args.kwargs["input"], "")
         self.assertNotIn("shell", run.call_args.kwargs)
+
+
+class ApiRetryTests(unittest.TestCase):
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_retries_server_error_then_succeeds(self, _api_key, get, sleep):
+        get.side_effect = [_http_error(503), _search_response()]
+        self.assertEqual(utils.search_youtube("test"), [("video-id", "A song")])
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_prints_error_after_final_failure(self, _api_key, get, sleep):
+        get.side_effect = [_http_error(500), _http_error(500), _http_error(500)]
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(utils.search_youtube("test"), [])
+        self.assertEqual(get.call_count, 3)
+        self.assertIn("Error connecting to YouTube API", output.getvalue())
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_does_not_retry_client_error(self, _api_key, get, sleep):
+        get.side_effect = _http_error(404)
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(utils.search_youtube("test"), [])
+        self.assertEqual(get.call_count, 1)
+        sleep.assert_not_called()
+        self.assertIn("Error connecting to YouTube API", output.getvalue())
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_search_retries_network_error(self, _api_key, get, sleep):
+        get.side_effect = [
+            requests.exceptions.ConnectionError("boom"),
+            _search_response(),
+        ]
+        self.assertEqual(utils.search_youtube("test"), [("video-id", "A song")])
+        self.assertEqual(get.call_count, 2)
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_does_not_retry_client_error(self, _api_key, get, play, sleep):
+        get.side_effect = _http_error(404)
+        output = StringIO()
+        with redirect_stdout(output):
+            utils.play_playlist("playlist-id")
+        self.assertEqual(get.call_count, 1)
+        sleep.assert_not_called()
+        play.assert_not_called()
+        self.assertIn("Error fetching playlist", output.getvalue())
+
+    @patch("ytap.utils.time.sleep")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_prints_error_after_final_failure(self, _api_key, get, play, sleep):
+        get.side_effect = [_http_error(500), _http_error(500), _http_error(500)]
+        output = StringIO()
+        with redirect_stdout(output):
+            utils.play_playlist("playlist-id")
+        self.assertEqual(get.call_count, 3)
+        play.assert_not_called()
+        self.assertIn("Error fetching playlist", output.getvalue())
 
 
 if __name__ == "__main__":

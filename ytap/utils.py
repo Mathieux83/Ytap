@@ -33,6 +33,32 @@ def _validate_video_id(video_id):
     return bool(video_id) and YOUTUBE_VIDEO_ID_RE.match(video_id) is not None
 
 
+def _api_get(url, params):
+    """GET *url* with up to 3 attempts; return (response, error).
+
+    Only failures that can plausibly succeed on a second try are
+    retried: network errors (no HTTP status) and server errors
+    (5xx), with 1s then 2s backoff. Client errors (4xx) fail fast.
+    On success returns (response, None); after the final attempt
+    returns (None, last_error) so the caller can report it.
+    """
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = requests.get(url, params=params, timeout=15)
+            response.raise_for_status()
+            return response, None
+        except requests.exceptions.RequestException as error:
+            last_error = error
+            status = getattr(error.response, "status_code", None)
+            retryable = status is None or status >= 500
+            if retryable and attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+            break
+    return None, last_error
+
+
 def search_youtube(query, search_type="video", event_type=None):
     api_key = load_api_key()
     if not api_key:
@@ -49,28 +75,17 @@ def search_youtube(query, search_type="video", event_type=None):
     if event_type:
         params["eventType"] = event_type
 
-    last_error = None
-    for attempt in range(3):
-        try:
-            response = requests.get(SEARCH_URL, params=params, timeout=15)
-            response.raise_for_status()
-            items = response.json().get("items", [])
-            id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
-            return [
-                (item["id"][id_key], html.unescape(item["snippet"]["title"]))
-                for item in items
-                if id_key in item.get("id", {})
-            ]
-        except requests.exceptions.RequestException as error:
-            last_error = error
-            status = getattr(error.response, "status_code", None)
-            retryable = status is None or status >= 500
-            if retryable and attempt < 2:
-                time.sleep(1 + attempt)
-                continue
-        break
-        print(f"Error connecting to YouTube API: {last_error}")
-    return []
+    response, error = _api_get(SEARCH_URL, params)
+    if response is None:
+        print(f"Error connecting to YouTube API: {error}")
+        return []
+    items = response.json().get("items", [])
+    id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
+    return [
+        (item["id"][id_key], html.unescape(item["snippet"]["title"]))
+        for item in items
+        if id_key in item.get("id", {})
+    ]
 
 
 def _read_line(prompt):
@@ -1272,21 +1287,11 @@ def play_playlist(playlist_id, loop=False):
         "key": api_key,
         "maxResults": 50,
     }
-    last_error = None
-    for attempt in range(3):
-        try:
-            response = requests.get(PLAYLIST_URL, params=params, timeout=15)
-            response.raise_for_status()
-            items = response.json().get("items", [])
-        except requests.exceptions.RequestException as error:
-            last_error = error
-            if attempt < 2:
-                time.sleep(1 + attempt)
-                continue
-        break
-    else:
-        print(f"Error fetching playlist: {last_error}")
+    response, error = _api_get(PLAYLIST_URL, params)
+    if response is None:
+        print(f"Error fetching playlist: {error}")
         return
+    items = response.json().get("items", [])
 
     videos = [
         (
