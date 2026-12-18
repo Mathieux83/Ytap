@@ -748,8 +748,11 @@ class PromptTimeoutTests(unittest.TestCase):
     @patch("ytap.utils.shutil.which", return_value=None)
     @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
     def test_menu_timeout_quits_cleanly(self, _read, _which):
-        with self.assertRaises(KeyboardInterrupt):
-            utils.show_menu()
+        # stdout is redirected: the menu prints emoji, which the
+        # Windows CI console encoding (cp1252) cannot encode.
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                utils.show_menu()
 
 
 if __name__ == "__main__":
