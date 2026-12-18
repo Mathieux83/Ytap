@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.2.3] - 2026-12-18
+
+### Changed
+
+- Python support extended to 3.11–3.15 (verified on 3.14 and 3.15): classifiers added and CI matrix extended on Ubuntu and Windows
+
 ## [3.2.2] - 2026-12-18
 
 ### Fixed
