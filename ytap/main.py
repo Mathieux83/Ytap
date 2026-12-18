@@ -135,7 +135,7 @@ def main(argv=None):
                 print("No videos found for the query.")
             return
         if args.playlist:
-            play_playlist(args.playlist, loop=args.loop, player=args.player)
+            play_playlist(args.playlist, loop=args.loop, confirm=False, player=args.player)
             return
         _run_player(loop=args.loop, player=args.player)
     except (KeyboardInterrupt, EOFError):

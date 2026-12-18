@@ -44,9 +44,9 @@ class CliDispatchTests(unittest.TestCase):
 
     @patch("ytap.main.play_playlist")
     @patch("ytap.main.load_api_key", return_value="test-key")
-    def test_playlist_dispatch_passes_loop_and_player(self, _api_key, play_playlist):
+    def test_playlist_dispatch_is_non_interactive(self, _api_key, play_playlist):
         main(["--playlist", "PL123", "--loop", "--player", "mpv"])
-        play_playlist.assert_called_once_with("PL123", loop=True, player="mpv")
+        play_playlist.assert_called_once_with("PL123", loop=True, confirm=False, player="mpv")
 
     @patch("ytap.main._run_player")
     @patch("ytap.main.load_api_key", return_value="test-key")

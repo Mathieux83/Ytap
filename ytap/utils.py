@@ -106,6 +106,16 @@ def _read_line(prompt):
     return raw
 
 
+class InputTimeout(Exception):
+    """No key was pressed within a prompt's timeout window."""
+
+
+# Generous idle limit for interactive prompts: long enough that a
+# user reading or thinking is never cut off, short enough that a
+# hung or non-interactive terminal cannot block Ytap forever.
+PROMPT_TIMEOUT_SECONDS = 600
+
+
 def _read_text_line(prompt, timeout=None):
     """Read one line of text key by key when a console reader exists.
 
@@ -117,8 +127,10 @@ def _read_text_line(prompt, timeout=None):
     Backspace and echo are handled here.
 
     If *timeout* (in seconds) is given and no key is pressed within
-    that window, KeyboardInterrupt is raised so the caller is not
-    blocked forever in a non-interactive or hung terminal.
+    that window, InputTimeout is raised so the caller can treat it
+    as "no input" instead of blocking forever in a non-interactive
+    or hung terminal. The timeout only applies on the key-reader
+    path; the input() fallback cannot be timed out.
     """
     read_key, close_keys = _make_key_reader()
     if read_key is None:
@@ -132,7 +144,7 @@ def _read_text_line(prompt, timeout=None):
     try:
         while True:
             if deadline is not None and time.monotonic() > deadline:
-                raise KeyboardInterrupt
+                raise InputTimeout
             key = read_key()
             if key is None:
                 time.sleep(0.02)
@@ -186,7 +198,11 @@ def select_option(options, prompt):
     for index, option in enumerate(options_list, 1):
         print(f"{index}. {option}")
     try:
-        choice = int(_read_text_line(f"{prompt} (1-{len(options_list)}): "))
+        choice = int(
+            _read_text_line(f"{prompt} (1-{len(options_list)}): ", timeout=PROMPT_TIMEOUT_SECONDS)
+        )
+    except InputTimeout:
+        return None
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1277,7 +1293,7 @@ def play_audio(video_id, title, loop=False, player=None):
     return False
 
 
-def play_playlist(playlist_id, loop=False, player=None):
+def play_playlist(playlist_id, loop=False, confirm=True, player=None):
     api_key = load_api_key()
     if not api_key:
         print("No YouTube API key configured. Run 'ytap configure' first.")
@@ -1311,8 +1327,16 @@ def play_playlist(playlist_id, loop=False, player=None):
     print("Videos in the playlist:")
     for _, title in videos:
         print(title)
-    if _read_text_line("Do you want to play this playlist? (y/n): ").strip().lower() != "y":
-        return
+    if confirm:
+        try:
+            answer = _read_text_line(
+                "Do you want to play this playlist? (y/n): ",
+                timeout=PROMPT_TIMEOUT_SECONDS,
+            )
+        except InputTimeout:
+            return
+        if answer.strip().lower() != "y":
+            return
 
     while True:
         for video_id, title in videos:
@@ -1341,7 +1365,12 @@ def show_menu():
     for number, label in menu_options.items():
         print(f"{number}. {label}")
     try:
-        choice = int(_read_text_line("Select an option (1-4): "))
+        choice = int(_read_text_line("Select an option (1-4): ", timeout=PROMPT_TIMEOUT_SECONDS))
+    except InputTimeout:
+        # Idle at the main menu: there is no "back" to fall back to,
+        # so quit cleanly through the usual Ctrl+C path.
+        print("\nNo input received for a while.")
+        raise KeyboardInterrupt from None
     except ValueError:
         print("Please enter a number.")
         return None
@@ -1371,7 +1400,10 @@ Playback is silent and fully terminal-based (mpv or VLC):
   Ctrl+C       Quit Ytap
 """
     )
-    _read_text_line("Press Enter to continue...")
+    try:
+        _read_text_line("Press Enter to continue...", timeout=PROMPT_TIMEOUT_SECONDS)
+    except InputTimeout:
+        pass
     console.clear()
 
 
@@ -1395,4 +1427,7 @@ def get_search_query():
         if result.stdout:
             return result.stdout.splitlines()[0].strip()
         return ""
-    return _read_text_line("Enter search query: ").strip()
+    try:
+        return _read_text_line("Enter search query: ", timeout=PROMPT_TIMEOUT_SECONDS).strip()
+    except InputTimeout:
+        return ""

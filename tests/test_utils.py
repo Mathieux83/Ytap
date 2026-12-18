@@ -669,5 +669,88 @@ class ApiRetryTests(unittest.TestCase):
         self.assertIn("Error fetching playlist", output.getvalue())
 
 
+class PlaylistBehaviourTests(unittest.TestCase):
+    def _two_track_response(self):
+        response = Mock()
+        response.json.return_value = {
+            "items": [
+                {"snippet": {"title": "One", "resourceId": {"videoId": "video-1"}}},
+                {"snippet": {"title": "Two", "resourceId": {"videoId": "video-2"}}},
+            ]
+        }
+        return response
+
+    @patch("ytap.utils._read_text_line")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_without_confirm_never_prompts(self, _api_key, get, play, read):
+        get.return_value = self._two_track_response()
+        utils.play_playlist("playlist-id", confirm=False, player="vlc")
+        read.assert_not_called()
+        self.assertEqual(
+            play.call_args_list,
+            [
+                unittest.mock.call("video-1", "One", loop=False, player="vlc"),
+                unittest.mock.call("video-2", "Two", loop=False, player="vlc"),
+            ],
+        )
+
+    @patch("ytap.utils._read_text_line", return_value="n")
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_confirm_declined_plays_nothing(self, _api_key, get, play, _read):
+        get.return_value = self._two_track_response()
+        utils.play_playlist("playlist-id")
+        play.assert_not_called()
+
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_confirm_timeout_plays_nothing(self, _api_key, get, play, _read):
+        get.return_value = self._two_track_response()
+        utils.play_playlist("playlist-id")
+        play.assert_not_called()
+
+    @patch("ytap.utils.play_audio")
+    @patch("ytap.utils.requests.get")
+    @patch("ytap.utils.load_api_key", return_value="test-key")
+    def test_playlist_loop_replays_whole_playlist(self, _api_key, get, play):
+        get.return_value = self._two_track_response()
+        play.side_effect = [None, None, KeyboardInterrupt]
+        with self.assertRaises(KeyboardInterrupt):
+            utils.play_playlist("playlist-id", loop=True, confirm=False)
+        self.assertEqual(play.call_count, 3)
+        self.assertEqual(
+            play.call_args_list[2],
+            unittest.mock.call("video-1", "One", loop=False, player=None),
+        )
+
+
+class PromptTimeoutTests(unittest.TestCase):
+    @patch("ytap.utils._make_key_reader", return_value=(lambda: None, lambda: None))
+    def test_read_text_line_raises_input_timeout(self, _keys):
+        with self.assertRaises(utils.InputTimeout):
+            utils._read_text_line("Prompt: ", timeout=0.05)
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    def test_search_query_timeout_is_no_input(self, _read, _which):
+        self.assertEqual(utils.get_search_query(), "")
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    def test_selection_timeout_selects_nothing(self, _read, _which):
+        self.assertIsNone(utils.select_option("Title (video-id)", "Choose:"))
+
+    @patch("ytap.utils.shutil.which", return_value=None)
+    @patch("ytap.utils._read_text_line", side_effect=utils.InputTimeout)
+    def test_menu_timeout_quits_cleanly(self, _read, _which):
+        with self.assertRaises(KeyboardInterrupt):
+            utils.show_menu()
+
+
 if __name__ == "__main__":
     unittest.main()
