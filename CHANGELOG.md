@@ -1,6 +1,6 @@
 # Changelog
 
-## [3.3.2] - Unreleased
+## [3.4.0] - Unreleased
 
 ### Fixed
 
@@ -63,6 +63,21 @@
 - `ytap.__version__` is now derived from the installed package metadata, so
   `pyproject.toml` is the single source of truth for the version (the
   duplicated literal in `ytap/__init__.py` could lag behind a bump)
+- Internal architecture: the former `utils.py` monolith is split into
+  focused modules — `ytap.catalogue` (YouTube search/playlist API behind
+  a typed `Track`), `ytap.keyboard` (unified `Key` input with one Ctrl+C
+  semantics), `ytap.drivers` (mpv/VLC player adapters behind a
+  `PlayerDriver` protocol), `ytap.playback` (playback orchestration) and
+  `ytap.win32` (shared Windows ctypes prototypes). `ytap.utils` remains
+  as the terminal-UI module and a compatibility facade re-exporting the
+  moved names. No user-facing behaviour changes
+- The package is fully type-annotated and ships a `py.typed` marker, so
+  type checkers use Ytap's annotations when it is imported as a library.
+  mypy and ty both report zero errors (platform-specific ctypes and
+  yt-dlp boundaries are typed explicitly, with a minimal local yt-dlp
+  stub), ruff now gates cyclomatic complexity (C901, max 10) and
+  annotation coverage, and the test suite runs under a coverage gate
+  (76% measured, `fail_under = 75`)
 - Documentation aligned with the behaviour described above: this changelog and
   the Mintlify site now cover 3.3.0 and 3.3.1; storage (system keyring by
   default, plain-text file only as fallback), exit codes, the 500-track
