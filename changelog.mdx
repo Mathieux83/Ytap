@@ -1,14 +1,31 @@
 ---
 title: "Changelog"
-description: "Recent Ytap releases. The current version on PyPI is 3.3.1."
+description: "Recent Ytap releases. The current version on PyPI is 3.4.0."
 ---
 
-The current version on [PyPI](https://pypi.org/project/ytap/) is **3.3.1**.
+The current version on [PyPI](https://pypi.org/project/ytap/) is **3.4.0**.
 The full, up-to-date changelog lives in
 [CHANGELOG.md](https://github.com/Mathieux83/Ytap/blob/main/CHANGELOG.md)
 on GitHub; the highlights below are copied from it.
 
-## 3.3.1 — 2026-12-20
+## 3.4.0 — 2026-12-20
+
+### Fixed
+
+- The YouTube API key is now sent in the `x-goog-api-key` request header instead of the URL query string, and API error messages are sanitized — they never contain the API key, the full request URL, or a raw exception string.
+- API failures are distinct and actionable (invalid key, quota, 429 with a bounded `Retry-After` retry, 5xx, network, malformed JSON); malformed or partial responses no longer produce tracebacks.
+- Playlist pagination terminates deterministically, and the 500-track cap now warns instead of truncating silently.
+- Direct-mode exit codes: operational failures exit 1, Ctrl+C exits 130.
+- `save_api_key` verifies the keyring read-back before removing a legacy plain-text file; a VLC whose HTTP interface cannot be established falls back to mpv in automatic mode; yt-dlp resolution is bounded.
+
+### Added
+
+- `YTAP_CONFIG_DIR` environment variable for portable installations and separate profiles.
+
+### Changed
+
+- Internal architecture split into focused modules (`ytap.catalogue`, `ytap.keyboard`, `ytap.drivers`, `ytap.playback`, `ytap.win32`); the package is fully type-annotated and ships `py.typed`. No user-facing behaviour changes.
+## 3.3.1 â€” 2026-12-20
 
 ### Changed
 
@@ -16,7 +33,7 @@ on GitHub; the highlights below are copied from it.
   on the PyPI project page. Documentation and packaging fix only; no
   runtime behaviour changes.
 
-## 3.3.0 — 2026-12-20
+## 3.3.0 â€” 2026-12-20
 
 ### Added
 
@@ -31,13 +48,13 @@ on GitHub; the highlights below are copied from it.
   precedence and is never copied into the keyring.
 - `ytap configure` reports where the key was saved.
 
-## 3.2.3 — 2026-12-18
+## 3.2.3 â€” 2026-12-18
 
 ### Changed
 
-- Python support extended to 3.11–3.15 (verified on 3.14 and 3.15; CI matrix extended on Ubuntu and Windows)
+- Python support extended to 3.11â€“3.15 (verified on 3.14 and 3.15; CI matrix extended on Ubuntu and Windows)
 
-## 3.2.2 — 2026-12-18
+## 3.2.2 â€” 2026-12-18
 
 ### Fixed
 
@@ -46,7 +63,7 @@ on GitHub; the highlights below are copied from it.
   crashes after three failed attempts.
 - `--playlist` is truly non-interactive (no confirmation prompt), and
   playlists longer than 50 tracks are fetched with pagination instead of
-  a single 50-item page (up to the 500-track cap — see the
+  a single 50-item page (up to the 500-track cap â€” see the
   [Usage](/usage) page).
 - Prompts (including fzf) get a 600s idle guard; Ctrl+C in the fzf search
   prompt quits the application.
@@ -64,7 +81,7 @@ on GitHub; the highlights below are copied from it.
 - This documentation site, and tests for the CLI dispatch, retry
   filtering, playlist behaviour, and prompt timeouts.
 
-## 3.2.1 — 2026-12-15
+## 3.2.1 â€” 2026-12-15
 
 ### Changed
 
@@ -72,7 +89,7 @@ on GitHub; the highlights below are copied from it.
   (pipx and uv remain documented as alternatives). Documentation-only
   release so the PyPI project page shows the updated README; no code changes.
 
-## 3.2.0 — 2026-12-15
+## 3.2.0 â€” 2026-12-15
 
 ### Added
 
@@ -82,7 +99,7 @@ on GitHub; the highlights below are copied from it.
 - Retry logic (3 attempts with backoff) on YouTube API requests; search
   retries skip 4xx client errors.
 - Ruff linting and formatting configuration.
-- GitHub Actions: lint job, multi-Python test matrix (3.11–3.13), PyPI
+- GitHub Actions: lint job, multi-Python test matrix (3.11â€“3.13), PyPI
   publish on tags.
 
 ### Fixed
