@@ -25,11 +25,18 @@ def _configure():
     )
     api_key = getpass("YouTube Data API v3 key: ")
     try:
-        save_api_key(api_key)
+        storage = save_api_key(api_key)
     except (OSError, ValueError) as error:
         print(f"Could not save the API key: {error}")
         return
-    print("API key saved.")
+
+    if storage == "keyring":
+        print("API key saved in the system keyring.")
+    else:
+        print(
+            "Warning: the system keyring is unavailable. "
+            "The API key was saved in a plain-text configuration file."
+        )
 
 
 def _announce_and_play(video_id, title, loop=False, player=None):

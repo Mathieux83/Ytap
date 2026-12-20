@@ -106,15 +106,33 @@ ytap configure
 ytap
 ```
 
-The key is stored in the operating system's user configuration directory using
-`platformdirs` (XDG configuration directory on Linux, the appropriate per-user
-configuration directory on Windows). Alternatively, set `YTAP_API_KEY` in the
-environment; this takes precedence over the saved key.
+### API key storage and automatic migration
 
-> **Note for Windows:** the API key is stored in plain text in your user
-> configuration directory. There is no filesystem permission equivalent to
-> `chmod 600` on Windows, so treat the key like a password and do not share
-> your Ytap configuration directory.
+Running `ytap configure` saves your API key in the system keyring when a
+usable backend is available. You do not need to configure an environment
+variable.
+
+If the system keyring is unavailable, Ytap falls back to a plain-text
+`API_KEY` file in your operating system's user configuration directory,
+located using `platformdirs`. On Linux, this file uses owner-only
+permissions (`600`).
+
+For existing installations, Ytap automatically attempts to migrate the
+legacy plain-text file to the system keyring when it next loads the saved
+key. You do not need to run `ytap configure` again.
+
+The legacy file is removed only after Ytap reads back the same key from
+the keyring. If migration fails, the file is kept so you can continue
+using Ytap. If file removal fails, a plain-text copy may remain.
+
+Alternatively, set `YTAP_API_KEY` in your environment. It takes precedence
+over saved credentials and is not copied into the keyring. While this
+variable is set, migration of the legacy file is skipped.
+
+> **Security:** fallback storage is plain text, including on Windows.
+> Protect your configuration directory and never commit it to a repository.
+> System keyring protection depends on the selected backend and does not
+> protect against all software running under your account.
 
 ## Direct CLI usage
 
