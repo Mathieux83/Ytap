@@ -1,9 +1,11 @@
 import os
 import sys
 from pathlib import Path
+from types import ModuleType
 
 from platformdirs import user_config_path
 
+keyring: ModuleType | None
 try:
     import keyring
 except ImportError:  # keyring is optional at runtime; the file fallback still works
@@ -27,7 +29,7 @@ KEYRING_SERVICE = "ytap"
 KEYRING_USERNAME = "youtube-api-key"
 
 
-def _keyring_load():
+def _keyring_load() -> str:
     if keyring is None:
         return ""
     try:
@@ -37,7 +39,7 @@ def _keyring_load():
         return ""
 
 
-def _keyring_save(key):
+def _keyring_save(key: str) -> bool:
     if keyring is None:
         return False
     try:
@@ -47,7 +49,7 @@ def _keyring_save(key):
     return True
 
 
-def _migrate_file_to_keyring(key):
+def _migrate_file_to_keyring(key: str) -> None:
     """Move a legacy plain-text key into the keyring, if possible."""
     if not _keyring_save(key):
         return
@@ -60,7 +62,7 @@ def _migrate_file_to_keyring(key):
     print("Migrated API key from plain-text file to system keyring.", file=sys.stderr)
 
 
-def _remove_legacy_file_if_duplicate(key):
+def _remove_legacy_file_if_duplicate(key: str) -> None:
     """Remove the legacy file only when it holds exactly *key*."""
     try:
         if API_KEY_FILE.is_file() and API_KEY_FILE.read_text(encoding="utf-8").strip() == key:
@@ -69,7 +71,7 @@ def _remove_legacy_file_if_duplicate(key):
         pass
 
 
-def load_api_key():
+def load_api_key() -> str:
     key = os.environ.get("YTAP_API_KEY", "").strip()
     if key:
         return key
@@ -85,7 +87,7 @@ def load_api_key():
     return ""
 
 
-def save_api_key(key):
+def save_api_key(key: str) -> str:
     """Save the key in the system keyring, or in a private file as a fallback.
 
     Returns "keyring" or "file" to tell where the key was stored.
