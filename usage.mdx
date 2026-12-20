@@ -3,6 +3,14 @@ title: "Usage"
 description: "Direct CLI options, the interactive menu, and playback controls."
 ---
 
+## Installation helper (Debian/Ubuntu)
+
+Installation itself is covered on the [Introduction](/) page (`pip
+install ytap` first). On Debian/Ubuntu, the repository's `install.sh`
+optionally automates the pipx route: it installs `pipx` and `mpv` via
+`apt` (with `sudo`), runs `pipx ensurepath`, then `pipx install ytap`.
+It does not install VLC or `fzf`; read it before running it.
+
 ## Direct CLI usage
 
 You can bypass the interactive menus and search/play directly from the
@@ -44,20 +52,43 @@ print the installed version.
 error. Set `YTAP_PLAYER=mpv` or `YTAP_PLAYER=vlc` in the environment to
 force one player by default when no `--player` flag is given.
 
+Environment variables: `YTAP_API_KEY` supplies the YouTube API key
+directly (it takes precedence over saved credentials and is never
+copied into storage), `YTAP_VLC_PATH` points to a VLC executable in a
+non-standard location, and `YTAP_CONFIG_DIR` relocates Ytap's
+configuration directory — the folder holding the fallback `API_KEY`
+file — for example for a portable installation or separate profiles.
+`YTAP_CONFIG_DIR` is read at startup; when it is unset or empty, Ytap
+uses the per-user configuration directory located with `platformdirs`
+(the XDG configuration directory on Linux, `%LOCALAPPDATA%` on
+Windows). The system keyring location is not affected. See the
+[Introduction](/) page for API key storage details.
+
 Notes:
 
 - A search returns up to 20 results; `--query` plays the first one.
 - `--playlist` takes a bare playlist ID (`PL...`), not a full YouTube URL.
-  Playlists are fetched in full (paginated), so playlists longer than 50
-  tracks play completely.
+  Playlists are fetched page by page (50 tracks per page) up to a cap of
+  **500 tracks**: if a playlist has more than 500 tracks, Ytap warns and
+  plays only the first 500. Fetching also stops safely if YouTube
+  repeats a page token or a page makes no progress.
 - `--loop` also applies to tracks picked from the interactive menu when
   Ytap is started with it (`ytap --loop`).
 - In `--query`/`--playlist` mode there is no menu behind the playback, so
   pressing `q` during playback ends the program instead of returning to a
   menu.
-- Exit codes: Ytap exits with code 0 even when a handled failure occurs
-  (no results, API error, player missing — the message is printed); only
-  command-line argument errors exit with code 2.
+- Exit codes in direct mode:
+
+  | Code | Meaning |
+  | --- | --- |
+  | 0 | Success, or a deliberate no-op (for example `--help`/`--version`, or quitting normally) |
+  | 1 | A handled failure: no API key configured, an API error (invalid key, quota, network), or playback that could not start. The message is printed; scripts can detect the failure from the code |
+  | 2 | Command-line argument error (argparse) |
+  | 130 | Interrupted with Ctrl+C or end of input |
+
+  In the interactive menu, a handled failure does not end the session:
+  Ytap prints the message and returns to the menu. Ctrl+C still quits
+  the whole application (code 130).
 
 ## Interactive menu
 
@@ -73,8 +104,17 @@ inside `fzf` quits the application too.
 Playback is silent and fully terminal-based with both players: mpv is driven
 through its JSON IPC and VLC through its HTTP interface, so no player window
 or console ever opens. On Windows VLC is tried first, elsewhere mpv first;
-if the first player fails, Ytap falls back to the other. When several mpv
-binaries are on `PATH`, each is tried until one answers its IPC interface.
+if the first player is unavailable or fails to start, Ytap falls back to
+the other. When several mpv binaries are on `PATH`, each is tried until one
+answers its IPC interface.
+
+If VLC starts but its HTTP control interface cannot be established, Ytap
+stops that VLC process and, when the player choice is automatic, falls
+back to mpv when available, so playback stays controlled from the
+terminal. A forced player is never silently replaced: with
+`--player vlc` (or `YTAP_PLAYER=vlc`), Ytap reports the failure instead
+of switching to mpv. If no controlled player can be established, Ytap
+reports the failure rather than playing without controls.
 
 Ytap shows the progress bar and handles these keys during playback:
 
@@ -86,7 +126,7 @@ Ytap shows the progress bar and handles these keys during playback:
 | Down / Up | Seek -60s / +60s |
 | 9 / 0 | Volume down / up |
 | m | Mute |
-| Ctrl+C | Quit Ytap |
+| Ctrl+C | Quit Ytap (exit code 130) |
 
 Use `q` during playback to return to the menu instead of quitting (in
 `--query`/`--playlist` mode, `q` ends the program, as there is no menu to

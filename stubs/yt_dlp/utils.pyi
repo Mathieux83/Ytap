@@ -1,0 +1,3 @@
+"""Minimal local stub: the one yt_dlp exception ytap catches."""
+
+class YoutubeDLError(Exception): ...

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ytap"
-version = "3.3.1"
+version = "3.4.0"
 description = "Search YouTube and play audio from the terminal with mpv or VLC"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -35,9 +35,6 @@ dependencies = [
 [project.scripts]
 ytap = "ytap.main:main"
 
-[project.optional-dependencies]
-dev = ["ruff>=0.17.7"]
-
 [project.urls]
 Homepage = "https://github.com/Mathieux83/Ytap"
 Repository = "https://github.com/Mathieux83/Ytap"
@@ -45,6 +42,9 @@ Issues = "https://github.com/Mathieux83/Ytap/issues"
 
 [tool.setuptools.packages.find]
 include = ["ytap*"]
+
+[tool.setuptools.package-data]
+ytap = ["py.typed"]
 
 [tool.ruff]
 line-length = 100
@@ -57,12 +57,26 @@ select = [
     "I",   # isort (import sorting)
     "C4",  # flake8-comprehensions
     "UP",  # pyupgrade
+    "C901", # mccabe complexity (max-complexity below)
+    "ANN",  # annotations everywhere (Any only at justified boundaries)
 ]
 ignore = [
     "E501",  # line too long (handled by formatter)
     "B008",  # function calls in default argument (mutable defaults) - handled by reviewer
     "UP037", # PEP 585 deprecated - keep for now
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+# Any is deliberate at these boundaries only: ctypes WinDLL handles
+# (win32, mpv pipe transport, keyboard console) and mpv JSON IPC data.
+[tool.ruff.lint.per-file-ignores]
+"ytap/win32.py" = ["ANN401"]
+"ytap/drivers/mpv.py" = ["ANN401"]
+"ytap/keyboard.py" = ["ANN401"]
+# The annotation gate covers the shipped package; tests stay unannotated.
+"tests/*.py" = ["ANN"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ytap"]
@@ -73,4 +87,28 @@ preview = true
 [dependency-groups]
 dev = [
     "ruff>=0.17.7",
+    "mypy>=1.18",
+    "ty>=0.0.1",
+    "coverage>=7.10",
 ]
+
+[tool.mypy]
+python_version = "3.11"
+files = "ytap"
+mypy_path = "stubs"
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[tool.ty.environment]
+python-version = "3.11"
+extra-paths = ["stubs"]
+
+[tool.coverage.run]
+source = ["ytap"]
+
+[tool.coverage.report]
+fail_under = 75
+show_missing = true
