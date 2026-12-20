@@ -8,8 +8,9 @@ from io import StringIO
 from unittest.mock import patch
 
 from ytap import __version__
-from ytap.main import _select_from_results, main
-from ytap.utils import InputTimeout, YtapApiError
+from ytap.catalogue import Track, YtapApiError
+from ytap.keyboard import InputTimeout
+from ytap.main import _select_track, main
 
 
 class MainModuleTests(unittest.TestCase):
@@ -26,17 +27,17 @@ class MainModuleTests(unittest.TestCase):
 
 class CliDispatchTests(unittest.TestCase):
     @patch("ytap.main.play_audio")
-    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main.search_videos", return_value=[Track("video-id", "A song")])
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_query_plays_first_result_with_player_and_loop(self, _api_key, search, play):
         output = StringIO()
         with redirect_stdout(output):
             main(["--query", "a song", "--player", "vlc", "--loop"])
-        search.assert_called_once_with("a song", search_type="video")
+        search.assert_called_once_with("a song")
         play.assert_called_once_with("video-id", "A song", loop=True, player="vlc")
         self.assertIn("Now Playing: A song", output.getvalue())
 
-    @patch("ytap.main.search_youtube", return_value=[])
+    @patch("ytap.main.search_videos", return_value=[])
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_query_without_results_reports_and_exits(self, _api_key, _search):
         output = StringIO()
@@ -56,7 +57,7 @@ class CliDispatchTests(unittest.TestCase):
         main(["--loop"])
         run_player.assert_called_once_with(loop=True, player=None)
 
-    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main.search_videos", return_value=[Track("video-id", "A song")])
     @patch("ytap.main.play_audio")
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_player_flag_does_not_mutate_environment(self, _api_key, _play, _search):
@@ -73,28 +74,23 @@ class CliDispatchTests(unittest.TestCase):
     def test_selection_with_unknown_id_selects_nothing(self, _select):
         # A selection whose ID is not in the results (stale fzf line,
         # duplicate titles) must not traceback: it selects nothing.
-        self.assertEqual(
-            _select_from_results([("video-id", "A song")], "Select a video: "),
-            (None, None),
-        )
+        self.assertIsNone(_select_track([Track("video-id", "A song")], "Select a video: "))
 
     @patch("ytap.main.select_option", return_value="video-id")
     def test_selection_returns_matching_pair(self, _select):
         self.assertEqual(
-            _select_from_results(
-                [("other-id", "Other"), ("video-id", "A song")], "Select a video: "
+            _select_track(
+                [Track("other-id", "Other"), Track("video-id", "A song")],
+                "Select a video: ",
             ),
-            ("video-id", "A song"),
+            Track("video-id", "A song"),
         )
 
     @patch("ytap.main.select_option", side_effect=InputTimeout)
     def test_selection_timeout_selects_nothing(self, _select):
         # Idle fzf selection: no selection, back to the menu — the
         # timeout must not escape as an exception or a bogus choice.
-        self.assertEqual(
-            _select_from_results([("video-id", "A song")], "Select a video: "),
-            (None, None),
-        )
+        self.assertIsNone(_select_track([Track("video-id", "A song")], "Select a video: "))
 
     @patch("ytap.main.load_api_key", return_value=None)
     def test_missing_api_key_blocks_playback(self, _api_key):
@@ -119,13 +115,13 @@ class ExitStatusTests(unittest.TestCase):
             self.assertEqual(main([]), 1)
 
     @patch("ytap.main.play_audio", return_value=True)
-    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main.search_videos", return_value=[Track("video-id", "A song")])
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_query_success_returns_0(self, _api_key, _search, _play):
         with redirect_stdout(StringIO()):
             self.assertEqual(main(["--query", "a song"]), 0)
 
-    @patch("ytap.main.search_youtube", return_value=[])
+    @patch("ytap.main.search_videos", return_value=[])
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_query_no_results_returns_0(self, _api_key, _search):
         # Seam contract: [] means "no results", a successful search.
@@ -135,7 +131,7 @@ class ExitStatusTests(unittest.TestCase):
         self.assertIn("No videos found for the query.", output.getvalue())
 
     @patch(
-        "ytap.main.search_youtube",
+        "ytap.main.search_videos",
         side_effect=YtapApiError("quota", "Quota exceeded", status=403),
     )
     @patch("ytap.main.load_api_key", return_value="test-key")
@@ -148,7 +144,7 @@ class ExitStatusTests(unittest.TestCase):
         self.assertEqual(output.getvalue().count("Quota exceeded"), 1)
 
     @patch("ytap.main.play_audio", return_value=False)
-    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main.search_videos", return_value=[Track("video-id", "A song")])
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_query_playback_failure_returns_1(self, _api_key, _search, _play):
         with redirect_stdout(StringIO()):
@@ -175,13 +171,13 @@ class ExitStatusTests(unittest.TestCase):
             self.assertEqual(main(["--playlist", "PL123"]), 1)
         self.assertIn("Playlist not found", output.getvalue())
 
-    @patch("ytap.main.search_youtube", side_effect=KeyboardInterrupt)
+    @patch("ytap.main.search_videos", side_effect=KeyboardInterrupt)
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_keyboard_interrupt_returns_130(self, _api_key, _search):
         with redirect_stdout(StringIO()):
             self.assertEqual(main(["--query", "a song"]), 130)
 
-    @patch("ytap.main.search_youtube", side_effect=EOFError)
+    @patch("ytap.main.search_videos", side_effect=EOFError)
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_eof_returns_130(self, _api_key, _search):
         # EOF (Ctrl+D / closed stdin) is an interruption, like Ctrl+C.
@@ -203,7 +199,7 @@ class ExitStatusTests(unittest.TestCase):
     @patch("ytap.main.show_menu", side_effect=["1", "4"])
     @patch("ytap.main.get_search_query", return_value="a song")
     @patch(
-        "ytap.main.search_youtube",
+        "ytap.main.search_videos",
         side_effect=YtapApiError("quota", "Quota exceeded", status=403),
     )
     @patch("ytap.main.load_api_key", return_value="test-key")
@@ -218,8 +214,8 @@ class ExitStatusTests(unittest.TestCase):
 
     @patch("ytap.main.show_menu", side_effect=["1", "4"])
     @patch("ytap.main.get_search_query", side_effect=["a song", ""])
-    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
-    @patch("ytap.main._select_from_results", return_value=("video-id", "A song"))
+    @patch("ytap.main.search_videos", return_value=[Track("video-id", "A song")])
+    @patch("ytap.main._select_track", return_value=Track("video-id", "A song"))
     @patch("ytap.main.play_audio", return_value=False)
     @patch("ytap.main.load_api_key", return_value="test-key")
     def test_interactive_playback_failure_returns_to_menu(
