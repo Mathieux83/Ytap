@@ -240,6 +240,25 @@ class ConfigTests(unittest.TestCase):
                 # later tests see the default config location again.
                 importlib.reload(config)
 
+    def test_config_dir_relative_override_is_resolved_absolute(self):
+        # A relative YTAP_CONFIG_DIR must be pinned to an absolute
+        # path at import: the config location must not move if the
+        # process later changes its working directory.
+        with tempfile.TemporaryDirectory() as directory:
+            previous_cwd = os.getcwd()
+            try:
+                os.chdir(directory)
+                with patch.dict(
+                    os.environ,
+                    {"YTAP_CONFIG_DIR": "relative-config", "YTAP_API_KEY": ""},
+                ):
+                    importlib.reload(config)
+                    self.assertTrue(config.CONFIG_DIR.is_absolute())
+                    self.assertEqual(config.CONFIG_DIR, Path(directory) / "relative-config")
+            finally:
+                os.chdir(previous_cwd)
+                importlib.reload(config)
+
     def test_environment_key_is_never_migrated(self):
         fake = FakeKeyring()
         with (
