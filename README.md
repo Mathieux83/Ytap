@@ -16,15 +16,15 @@ Features:
 
 ### Main menu
 
-![Ytap main menu](Docs/Screenshots/Menu.png)
+![Ytap main menu](https://raw.githubusercontent.com/Mathieux83/Ytap/main/Docs/Screenshots/Menu.png)
 
 ### Search results
 
-![Ytap search results](Docs/Screenshots/Result.png)
+![Ytap search results](https://raw.githubusercontent.com/Mathieux83/Ytap/main/Docs/Screenshots/Result.png)
 
 ### Now playing
 
-![Ytap player with progress bar](Docs/Screenshots/Now_Playing.png)
+![Ytap player with progress bar](https://raw.githubusercontent.com/Mathieux83/Ytap/main/Docs/Screenshots/Now_Playing.png)
 
 ## Prerequisites
 
