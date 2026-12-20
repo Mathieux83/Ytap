@@ -18,7 +18,7 @@ except ImportError:  # keyring is optional at runtime; the file fallback still w
 # alone would be ignored).
 _config_override = os.environ.get("YTAP_CONFIG_DIR", "").strip()
 CONFIG_DIR = (
-    Path(_config_override).expanduser()
+    Path(_config_override).expanduser().absolute()
     if _config_override
     else user_config_path("ytap", appauthor=False)
 )
