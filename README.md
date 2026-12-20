@@ -69,8 +69,24 @@ when a pip installation put `ytap.exe` in a Scripts directory that is not on
 
 ## First use
 
-Ytap uses a YouTube Data API v3 key. Create a key in the Google Cloud Console,
-then save it through the interactive prompt:
+Ytap uses a YouTube Data API v3 key. You need to create your own key in the
+Google Cloud Console before using Ytap.
+
+### Create a YouTube Data API v3 key
+
+1. Go to the [Google Cloud Console](https://console.cloud.google.com/) and sign
+   in with your Google account.
+2. Create a new project (or select an existing one) from the project selector at
+   the top of the page.
+3. In the sidebar, open **APIs & Services > Library**, search for
+   **YouTube Data API v3**, open it and click **Enable**.
+4. Open **APIs & Services > Credentials**, click **Create credentials** and
+   choose **API key**.
+5. Copy the generated key. Optionally, click **Edit API key** to restrict it:
+   under **API restrictions**, select **Restrict key** and enable only
+   **YouTube Data API v3** (this limits the damage if the key ever leaks).
+
+Then save the key through the interactive prompt:
 
 ```console
 ytap configure
