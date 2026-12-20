@@ -6,11 +6,10 @@ it, Ytap uses numbered menus.
 
 Features:
 
-- Search YouTube videos and playlists from the terminal.
+- Search YouTube videos and playlists from the terminal and play audio only.
 - Silent, windowless playback: no player window ever opens, everything is
   displayed and controlled in the terminal (progress bar, pause, seek, volume).
-- Works with mpv (JSON IPC) or VLC (HTTP interface), with automatic fallback
-  between them.
+- Works with mpv or VLC.
 - Ctrl+C quits Ytap from anywhere: menus, prompts and playback.
 
 ## Screenshots
