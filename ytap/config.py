@@ -47,12 +47,22 @@ def _migrate_file_to_keyring(key):
     print("Migrated API key from plain-text file to system keyring.", file=sys.stderr)
 
 
+def _remove_legacy_file_if_duplicate(key):
+    """Remove the legacy file only when it holds exactly *key*."""
+    try:
+        if API_KEY_FILE.is_file() and API_KEY_FILE.read_text(encoding="utf-8").strip() == key:
+            API_KEY_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def load_api_key():
     key = os.environ.get("YTAP_API_KEY", "").strip()
     if key:
         return key
     key = _keyring_load()
     if key:
+        _remove_legacy_file_if_duplicate(key)
         return key
     if API_KEY_FILE.is_file():
         key = API_KEY_FILE.read_text(encoding="utf-8").strip()
@@ -71,13 +81,29 @@ def save_api_key(key):
     if not key:
         raise ValueError("The API key cannot be empty.")
 
-    if _keyring_save(key):
-        # Remove any older plain-text copy so the key is stored in one place.
+    _keyring_save(key)
+    readback = _keyring_load()
+    if readback and readback != key:
+        # The keyring holds a different key (the write was lost or
+        # refused): it would shadow any file fallback on load, so
+        # claiming success would lie. Report the failure and leave
+        # everything untouched.
+        raise OSError(
+            "the system keyring did not store the new API key "
+            "(read-back mismatch); the previously stored key is "
+            "still in effect"
+        )
+    if readback == key:
+        # The read-back matches, so the keyring really holds the
+        # key: remove any older plain-text copy to keep it in
+        # one place.
         try:
             API_KEY_FILE.unlink(missing_ok=True)
         except OSError:
             pass
         return "keyring"
+    # Empty read-back: the keyring stored nothing, so the file
+    # fallback below is the effective storage.
 
     API_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     API_KEY_FILE.write_text(f"{key}\n", encoding="utf-8")

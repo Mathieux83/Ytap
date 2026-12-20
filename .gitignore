@@ -6,3 +6,4 @@ dist/
 .venv/
 ytap/API_KEY
 .ruff_cache/
+.coverage

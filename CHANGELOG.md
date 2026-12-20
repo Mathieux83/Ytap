@@ -1,5 +1,106 @@
 # Changelog
 
+## [3.3.2] - Unreleased
+
+### Fixed
+
+- The YouTube API key is now sent in the `x-goog-api-key` request header
+  instead of the URL query string, and API error messages are sanitized:
+  they report the HTTP status and, when safely parseable, Google's
+  structured reason/message — never the API key, the full request URL, or
+  a raw exception string
+- API failures are distinct and actionable: invalid key, quota exceeded,
+  rate limiting (429, retried with a bounded `Retry-After` delay), 5xx and
+  network failures (existing retry policy preserved), and malformed JSON
+  no longer collapse into one generic message; other 4xx responses fail fast
+- Malformed or partial search/playlist responses no longer produce
+  tracebacks: unusable items are skipped when safe, and a wholly unusable
+  payload becomes a clean API error
+- Playlist pagination now terminates deterministically: fetching stops on a
+  repeated page token or a page that makes no progress, instead of
+  potentially looping and consuming quota
+- The 500-track playlist cap is no longer silent: when a playlist has more
+  than 500 tracks, Ytap warns that only the first 500 will play
+- Exit codes in direct (`--query`/`--playlist`) mode: handled operational
+  failures (missing/invalid API key, API or quota errors, playback that
+  cannot start) exit with code 1 instead of 0, and Ctrl+C (or end of
+  input) exits with code 130. Success and deliberate no-ops still exit 0, and command-line
+  argument errors still exit 2 (argparse). In the interactive menu, a
+  handled failure prints its message and returns to the menu
+- `save_api_key` now verifies the keyring read-back before removing a
+  legacy plain-text file, matching the guarantee automatic migration
+  already had: on a read-back mismatch the legacy file is preserved and
+  keyring storage is not claimed
+- If VLC starts but its HTTP control interface cannot be established,
+  Ytap stops that VLC process and, when the player choice is automatic,
+  falls back to mpv when available so playback stays controlled. A forced
+  player (`--player vlc` or `YTAP_PLAYER=vlc`) is never silently replaced;
+  if no controlled player can be established, Ytap reports the failure
+  instead of playing without controls
+- yt-dlp resolution is bounded (explicit socket timeout and bounded
+  retries) and its failure is reported once, as a single clean Ytap error
+
+### Added
+
+- The four keyring migration tests are collected and run again (they were
+  previously nested inside another test and never executed), plus
+  regression coverage for the `save_api_key` read-back mismatch case
+
+### Changed
+
+- `ytap.__version__` is now derived from the installed package metadata, so
+  `pyproject.toml` is the single source of truth for the version (the
+  duplicated literal in `ytap/__init__.py` could lag behind a bump)
+- Documentation aligned with the behaviour described above: this changelog and
+  the Mintlify site now cover 3.3.0 and 3.3.1; storage (system keyring by
+  default, plain-text file only as fallback), exit codes, the 500-track
+  playlist cap, the VLC→mpv controlled-player fallback, the tested
+  Python 3.11–3.15 range, and `install.sh` are documented consistently in
+  the README, Mintlify, and CONTRIBUTING
+
+## [3.3.1] - 2026-12-20
+
+### Changed
+
+- README screenshot links switched to absolute
+  `raw.githubusercontent.com` URLs so the images render on the PyPI
+  project page (commit `43b7688`)
+- Version bumped to 3.3.1 for PyPI publication (commit `f895f6e`:
+  `pyproject.toml`, `ytap/__init__.py`, `uv.lock`). Documentation and
+  packaging fix only; no runtime behaviour changes
+
+## [3.3.0] - 2026-12-20
+
+### Added
+
+- System keyring storage for the YouTube API key, through the new
+  `keyring>=25.0` dependency (service `ytap`, username
+  `youtube-api-key`): the operating system's credential store as selected
+  by the `keyring` library — for example Windows Credential Manager on
+  Windows and Secret Service on Linux
+- Automatic migration of the legacy plain-text `API_KEY` file to the
+  system keyring when the saved key is next loaded: the legacy file is
+  removed only after Ytap reads back the same key from the keyring, and
+  is kept if migration fails. Migration is skipped while `YTAP_API_KEY`
+  is set, and an existing keyring key is never overwritten from the
+  legacy file
+- `ytap configure` now reports where the key was saved (system keyring,
+  or a warning when it fell back to the plain-text file)
+
+### Changed
+
+- API key lookup order is now `YTAP_API_KEY` environment variable, then
+  the system keyring, then the legacy plain-text file. The environment
+  key takes precedence and is never copied into the keyring or the file
+- `save_api_key` stores the key in the system keyring when a usable
+  backend is available and removes any older plain-text copy; when no
+  usable keyring backend is available (for example a headless or locked
+  keyring), it falls back to the plain-text `API_KEY` file in the
+  per-user configuration directory (`platformdirs`), with owner-only
+  permissions (`600`) on Linux
+- README rewritten to explain keyring storage, the plain-text fallback,
+  and the automatic migration (PR #13, merge `f4c7ec4`)
+
 ## [3.2.3] - 2026-12-18
 
 ### Changed

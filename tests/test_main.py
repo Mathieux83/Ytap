@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from ytap import __version__
 from ytap.main import _select_from_results, main
-from ytap.utils import InputTimeout
+from ytap.utils import InputTimeout, YtapApiError
 
 
 class MainModuleTests(unittest.TestCase):
@@ -68,6 +69,24 @@ class CliDispatchTests(unittest.TestCase):
             main(["--query", "a song", "--playlist", "PL123"])
         self.assertEqual(raised.exception.code, 2)
 
+    @patch("ytap.main.select_option", return_value="missing-id")
+    def test_selection_with_unknown_id_selects_nothing(self, _select):
+        # A selection whose ID is not in the results (stale fzf line,
+        # duplicate titles) must not traceback: it selects nothing.
+        self.assertEqual(
+            _select_from_results([("video-id", "A song")], "Select a video: "),
+            (None, None),
+        )
+
+    @patch("ytap.main.select_option", return_value="video-id")
+    def test_selection_returns_matching_pair(self, _select):
+        self.assertEqual(
+            _select_from_results(
+                [("other-id", "Other"), ("video-id", "A song")], "Select a video: "
+            ),
+            ("video-id", "A song"),
+        )
+
     @patch("ytap.main.select_option", side_effect=InputTimeout)
     def test_selection_timeout_selects_nothing(self, _select):
         # Idle fzf selection: no selection, back to the menu — the
@@ -83,6 +102,161 @@ class CliDispatchTests(unittest.TestCase):
         with redirect_stdout(output):
             main(["--query", "a song"])
         self.assertIn("No YouTube API key configured", output.getvalue())
+
+
+class ExitStatusTests(unittest.TestCase):
+    """Direct modes report handled failures with a non-zero status.
+
+    Contract: 0 = success or deliberate no-op, 1 = handled
+    operational failure, 130 = KeyboardInterrupt/EOFError,
+    2 = argparse usage error (argparse raises SystemExit itself).
+    """
+
+    @patch("ytap.main.load_api_key", return_value=None)
+    def test_missing_key_returns_1(self, _api_key):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["--query", "a song"]), 1)
+            self.assertEqual(main([]), 1)
+
+    @patch("ytap.main.play_audio", return_value=True)
+    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_query_success_returns_0(self, _api_key, _search, _play):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["--query", "a song"]), 0)
+
+    @patch("ytap.main.search_youtube", return_value=[])
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_query_no_results_returns_0(self, _api_key, _search):
+        # Seam contract: [] means "no results", a successful search.
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["--query", "nothing"]), 0)
+        self.assertIn("No videos found for the query.", output.getvalue())
+
+    @patch(
+        "ytap.main.search_youtube",
+        side_effect=YtapApiError("quota", "Quota exceeded", status=403),
+    )
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_query_api_failure_returns_1(self, _api_key, _search):
+        # Seam contract: failures raise YtapApiError; main prints
+        # its sanitized str() exactly once.
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["--query", "a song"]), 1)
+        self.assertEqual(output.getvalue().count("Quota exceeded"), 1)
+
+    @patch("ytap.main.play_audio", return_value=False)
+    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_query_playback_failure_returns_1(self, _api_key, _search, _play):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["--query", "a song"]), 1)
+
+    @patch("ytap.main.play_playlist", return_value=True)
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_playlist_success_returns_0(self, _api_key, _play):
+        self.assertEqual(main(["--playlist", "PL123"]), 0)
+
+    @patch("ytap.main.play_playlist", return_value=False)
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_playlist_failure_returns_1(self, _api_key, _play):
+        self.assertEqual(main(["--playlist", "PL123"]), 1)
+
+    @patch(
+        "ytap.main.play_playlist",
+        side_effect=YtapApiError("client", "Playlist not found", status=404),
+    )
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_playlist_api_failure_returns_1(self, _api_key, _play):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["--playlist", "PL123"]), 1)
+        self.assertIn("Playlist not found", output.getvalue())
+
+    @patch("ytap.main.search_youtube", side_effect=KeyboardInterrupt)
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_keyboard_interrupt_returns_130(self, _api_key, _search):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["--query", "a song"]), 130)
+
+    @patch("ytap.main.search_youtube", side_effect=EOFError)
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_eof_returns_130(self, _api_key, _search):
+        # EOF (Ctrl+D / closed stdin) is an interruption, like Ctrl+C.
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["--query", "a song"]), 130)
+
+    @patch("ytap.main.save_api_key", return_value="keyring")
+    @patch("ytap.main.getpass", return_value="secret-key")
+    def test_configure_success_returns_0(self, _getpass, _save):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["configure"]), 0)
+
+    @patch("ytap.main.save_api_key", side_effect=ValueError("empty key"))
+    @patch("ytap.main.getpass", return_value="")
+    def test_configure_failure_returns_1(self, _getpass, _save):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["configure"]), 1)
+
+    @patch("ytap.main.show_menu", side_effect=["1", "4"])
+    @patch("ytap.main.get_search_query", return_value="a song")
+    @patch(
+        "ytap.main.search_youtube",
+        side_effect=YtapApiError("quota", "Quota exceeded", status=403),
+    )
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_interactive_api_failure_returns_to_menu(self, _api_key, _search, _query, show_menu):
+        # A handled failure inside the menu reports the error and
+        # returns to the menu instead of killing the session.
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main([]), 0)
+        self.assertEqual(show_menu.call_count, 2)
+        self.assertIn("Quota exceeded", output.getvalue())
+
+    @patch("ytap.main.show_menu", side_effect=["1", "4"])
+    @patch("ytap.main.get_search_query", side_effect=["a song", ""])
+    @patch("ytap.main.search_youtube", return_value=[("video-id", "A song")])
+    @patch("ytap.main._select_from_results", return_value=("video-id", "A song"))
+    @patch("ytap.main.play_audio", return_value=False)
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_interactive_playback_failure_returns_to_menu(
+        self, _api_key, _play, _select, _search, _query, show_menu
+    ):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([]), 0)
+        self.assertEqual(show_menu.call_count, 2)
+
+    @patch("ytap.main.show_menu", side_effect=KeyboardInterrupt)
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_interactive_ctrl_c_returns_130(self, _api_key, _menu):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([]), 130)
+
+    @patch("ytap.main.show_menu", return_value="4")
+    @patch("ytap.main.load_api_key", return_value="test-key")
+    def test_interactive_exit_returns_0(self, _api_key, _menu):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main([]), 0)
+
+    def test_module_execution_propagates_failure_status(self):
+        # `python -m ytap` must exit with main()'s status: with no
+        # API key configured the direct run fails with code 1.
+        env = dict(os.environ)
+        env.pop("YTAP_API_KEY", None)
+        with tempfile.TemporaryDirectory() as config_home:
+            env["XDG_CONFIG_HOME"] = config_home
+            result = subprocess.run(
+                [sys.executable, "-m", "ytap", "--query", "a song"],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("No YouTube API key configured", result.stdout)
 
 
 if __name__ == "__main__":
