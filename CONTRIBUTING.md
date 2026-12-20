@@ -38,8 +38,12 @@ Type checking and coverage are gated as well (all configured in
 `pyproject.toml`, zero errors expected):
 
 ```bash
-uv run mypy
-uv run ty check ytap/
+# Both platforms explicitly: a bare `mypy` inherits the host platform
+# and would miss win32-only type errors (e.g. socket.AF_UNIX).
+uv run mypy --platform win32 ytap/
+uv run mypy --platform linux ytap/
+uv run ty check --python-platform win32 ytap/
+uv run ty check --python-platform linux ytap/
 uv run coverage run -m unittest discover -s tests
 uv run coverage report
 ```

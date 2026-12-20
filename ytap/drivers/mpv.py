@@ -15,6 +15,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -290,7 +291,10 @@ class MpvDriver:
                 break
             try:
                 transport: Transport
-                if os.name == "nt":
+                # sys.platform (not os.name): mypy narrows sys.platform
+                # per --platform, so the AF_UNIX branch below is pruned
+                # under win32 where typeshed has no socket.AF_UNIX.
+                if sys.platform == "win32":
                     transport = open_windows_pipe(ipc_path)
                 else:
                     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
