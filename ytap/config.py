@@ -1,4 +1,5 @@
 import os
+import sys
 
 from platformdirs import user_config_path
 
@@ -33,6 +34,19 @@ def _keyring_save(key):
     return True
 
 
+def _migrate_file_to_keyring(key):
+    """Move a legacy plain-text key into the keyring, if possible."""
+    if not _keyring_save(key):
+        return
+    if _keyring_load() != key:  # verify before deleting anything
+        return
+    try:
+        API_KEY_FILE.unlink(missing_ok=True)
+    except OSError:
+        return
+    print("Migrated API key from plain-text file to system keyring.", file=sys.stderr)
+
+
 def load_api_key():
     key = os.environ.get("YTAP_API_KEY", "").strip()
     if key:
@@ -41,7 +55,10 @@ def load_api_key():
     if key:
         return key
     if API_KEY_FILE.is_file():
-        return API_KEY_FILE.read_text(encoding="utf-8").strip()
+        key = API_KEY_FILE.read_text(encoding="utf-8").strip()
+        if key:
+            _migrate_file_to_keyring(key)
+        return key
     return ""
 
 

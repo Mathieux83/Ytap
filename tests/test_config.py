@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -90,6 +91,58 @@ class ConfigTests(unittest.TestCase):
                 patch.object(config, "keyring", None),
             ):
                 self.assertEqual(config.save_api_key("api-key"), "file")
+
+        def test_legacy_file_is_migrated_to_keyring(self):
+            with tempfile.TemporaryDirectory() as directory:
+                key_file = Path(directory) / "API_KEY"
+                key_file.write_text(" legacy-key \n", encoding="utf-8")
+                fake = FakeKeyring()
+                with (
+                    patch.dict(os.environ, {"YTAP_API_KEY": ""}),
+                    patch.object(config, "API_KEY_FILE", key_file),
+                    patch.object(config, "keyring", fake),
+                    patch("sys.stderr", new_callable=StringIO),
+                ):
+                    self.assertEqual(config.load_api_key(), "legacy-key")
+                    self.assertEqual(fake.value, "legacy-key")
+                    self.assertFalse(key_file.exists())
+
+        def test_legacy_file_is_kept_when_keyring_is_unavailable(self):
+            with tempfile.TemporaryDirectory() as directory:
+                key_file = Path(directory) / "API_KEY"
+                key_file.write_text("legacy-key\n", encoding="utf-8")
+                with (
+                    patch.dict(os.environ, {"YTAP_API_KEY": ""}),
+                    patch.object(config, "API_KEY_FILE", key_file),
+                    patch.object(config, "keyring", FakeKeyring(fail=True)),
+                ):
+                    self.assertEqual(config.load_api_key(), "legacy-key")
+                    self.assertTrue(key_file.exists())
+
+        def test_legacy_file_is_kept_when_keyring_readback_differs(self):
+            class WriteOnlyKeyring(FakeKeyring):
+                def get_password(self, service, username):
+                    return None
+
+            with tempfile.TemporaryDirectory() as directory:
+                key_file = Path(directory) / "API_KEY"
+                key_file.write_text("legacy-key\n", encoding="utf-8")
+                with (
+                    patch.dict(os.environ, {"YTAP_API_KEY": ""}),
+                    patch.object(config, "API_KEY_FILE", key_file),
+                    patch.object(config, "keyring", WriteOnlyKeyring()),
+                ):
+                    self.assertEqual(config.load_api_key(), "legacy-key")
+                    self.assertTrue(key_file.exists())
+
+        def test_environment_key_is_never_migrated(self):
+            fake = FakeKeyring()
+            with (
+                patch.dict(os.environ, {"YTAP_API_KEY": "environment-key"}),
+                patch.object(config, "keyring", fake),
+            ):
+                self.assertEqual(config.load_api_key(), "environment-key")
+                self.assertIsNone(fake.value)
 
 
 if __name__ == "__main__":
