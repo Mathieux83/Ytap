@@ -151,6 +151,13 @@ Alternatively, set `YTAP_API_KEY` in your environment. It takes precedence
 over saved credentials and is never copied into the keyring or the file.
 While this variable is set, migration of the legacy file is skipped.
 
+Set `YTAP_CONFIG_DIR` to relocate Ytap's configuration directory — the
+folder holding the fallback `API_KEY` file — for example for a portable
+installation or separate profiles. It is read at startup; when it is unset
+or empty, Ytap uses the per-user configuration directory located with
+`platformdirs` (the XDG configuration directory on Linux, `%LOCALAPPDATA%`
+on Windows). The system keyring location is not affected.
+
 > **Security:** fallback storage is plain text, including on Windows.
 > Protect your configuration directory and never commit it to a repository.
 > System keyring protection depends on the selected backend and does not

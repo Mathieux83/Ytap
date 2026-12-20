@@ -356,7 +356,8 @@ class UtilsTests(unittest.TestCase):
     @patch("ytap.utils.get_vlc_path", return_value="C:/VLC/vlc.exe")
     @patch("ytap.utils.get_mpv_path", return_value="C:/mpv/mpv.com")
     def test_windows_prefers_vlc_over_mpv(self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url):
-        with patch("ytap.utils.os.name", "nt"):
+        # Empty env: a developer's YTAP_PLAYER must not force a player here.
+        with patch("ytap.utils.os.name", "nt"), patch.dict("os.environ", {}, clear=True):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_vlc.assert_called_once_with(
             "video-id", "A song", loop=False, video_url="https://audio.example/stream"
@@ -371,7 +372,8 @@ class UtilsTests(unittest.TestCase):
     def test_windows_falls_back_to_mpv_without_vlc(
         self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
-        with patch("ytap.utils.os.name", "nt"):
+        # Empty env: a developer's YTAP_PLAYER must not force a player here.
+        with patch("ytap.utils.os.name", "nt"), patch.dict("os.environ", {}, clear=True):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_mpv.assert_called_once_with(
             "video-id", "A song", loop=False, video_url="https://audio.example/stream"
@@ -384,7 +386,8 @@ class UtilsTests(unittest.TestCase):
     @patch("ytap.utils.get_vlc_path", return_value="/usr/bin/vlc")
     @patch("ytap.utils.get_mpv_path", return_value="/usr/bin/mpv")
     def test_linux_prefers_mpv_over_vlc(self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url):
-        with patch("ytap.utils.os.name", "posix"):
+        # Empty env: a developer's YTAP_PLAYER must not force a player here.
+        with patch("ytap.utils.os.name", "posix"), patch.dict("os.environ", {}, clear=True):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_mpv.assert_called_once_with(
             "video-id", "A song", loop=False, video_url="https://audio.example/stream"
@@ -399,7 +402,8 @@ class UtilsTests(unittest.TestCase):
     def test_linux_falls_back_to_vlc_without_mpv(
         self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
-        with patch("ytap.utils.os.name", "posix"):
+        # Empty env: a developer's YTAP_PLAYER must not force a player here.
+        with patch("ytap.utils.os.name", "posix"), patch.dict("os.environ", {}, clear=True):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_vlc.assert_called_once_with(
             "video-id", "A song", loop=False, video_url="https://audio.example/stream"
@@ -441,7 +445,8 @@ class UtilsTests(unittest.TestCase):
     def test_play_audio_falls_back_when_first_player_fails(
         self, _mpv_path, _vlc_path, play_mpv, play_vlc, _url
     ):
-        with patch("ytap.utils.os.name", "posix"):
+        # Empty env: a developer's YTAP_PLAYER must not force a player here.
+        with patch("ytap.utils.os.name", "posix"), patch.dict("os.environ", {}, clear=True):
             self.assertTrue(utils.play_audio("video-id", "A song"))
         play_mpv.assert_called_once()
         play_vlc.assert_called_once()

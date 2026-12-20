@@ -244,9 +244,22 @@ class ExitStatusTests(unittest.TestCase):
     def test_module_execution_propagates_failure_status(self):
         # `python -m ytap` must exit with main()'s status: with no
         # API key configured the direct run fails with code 1.
+        # The child environment must hide every key source, or the
+        # test only passes on a machine without a key: the system
+        # keyring is global (a developer's real key leaks into the
+        # child), and XDG_CONFIG_HOME is ignored by platformdirs on
+        # Windows, so the API_KEY file needs the YTAP_CONFIG_DIR
+        # lever instead. The null keyring backend closes the first
+        # leak, the empty config dir closes the second, on every
+        # platform. timeout/stdin keep a future isolation failure
+        # from playing a track or blocking the suite.
         env = dict(os.environ)
         env.pop("YTAP_API_KEY", None)
+        env.pop("YTAP_PLAYER", None)
+        env.pop("YTAP_VLC_PATH", None)
+        env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
         with tempfile.TemporaryDirectory() as config_home:
+            env["YTAP_CONFIG_DIR"] = config_home
             env["XDG_CONFIG_HOME"] = config_home
             result = subprocess.run(
                 [sys.executable, "-m", "ytap", "--query", "a song"],
@@ -254,6 +267,8 @@ class ExitStatusTests(unittest.TestCase):
                 text=True,
                 check=False,
                 env=env,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
             )
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("No YouTube API key configured", result.stdout)

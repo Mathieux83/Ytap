@@ -1,3 +1,4 @@
+import importlib
 import os
 import tempfile
 import unittest
@@ -214,6 +215,30 @@ class ConfigTests(unittest.TestCase):
             ):
                 self.assertEqual(config.load_api_key(), "same-key")
                 self.assertFalse(key_file.exists())
+
+    def test_config_dir_env_override_points_config_into_given_directory(self):
+        # YTAP_CONFIG_DIR is the documented lever that relocates the
+        # config directory on every platform (XDG_CONFIG_HOME is a
+        # no-op on Windows): after a reload with the variable set,
+        # both CONFIG_DIR and API_KEY_FILE must live inside it, and
+        # the plain-text fallback key must be read from there.
+        with tempfile.TemporaryDirectory() as directory:
+            expected_dir = Path(directory)
+            (expected_dir / "API_KEY").write_text("override-key\n", encoding="utf-8")
+            try:
+                with patch.dict(
+                    os.environ,
+                    {"YTAP_CONFIG_DIR": directory, "YTAP_API_KEY": ""},
+                ):
+                    importlib.reload(config)
+                    self.assertEqual(config.CONFIG_DIR, expected_dir)
+                    self.assertEqual(config.API_KEY_FILE, expected_dir / "API_KEY")
+                    with patch.object(config, "keyring", FakeKeyring(fail=True)):
+                        self.assertEqual(config.load_api_key(), "override-key")
+            finally:
+                # Restore the module to the ambient environment so
+                # later tests see the default config location again.
+                importlib.reload(config)
 
     def test_environment_key_is_never_migrated(self):
         fake = FakeKeyring()

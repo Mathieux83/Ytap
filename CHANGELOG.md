@@ -42,9 +42,21 @@
 
 ### Added
 
+- `YTAP_CONFIG_DIR` environment variable: when set (non-empty), Ytap
+  uses that directory as its configuration directory — the folder
+  holding the fallback `API_KEY` file — instead of the per-user
+  directory located with `platformdirs`, for portable installations
+  and separate profiles. It is read at startup and works on every
+  platform (unlike `XDG_CONFIG_HOME`, which platformdirs ignores on
+  Windows); unset or empty keeps the previous behaviour, and the
+  system keyring location is not affected
 - The four keyring migration tests are collected and run again (they were
   previously nested inside another test and never executed), plus
-  regression coverage for the `save_api_key` read-back mismatch case
+  regression coverage for the `save_api_key` read-back mismatch case.
+  The module-execution test now runs hermetically on a machine with a
+  real key (null keyring backend + `YTAP_CONFIG_DIR` in the child
+  environment), and the player-selection tests no longer depend on a
+  developer's `YTAP_PLAYER`
 
 ### Changed
 

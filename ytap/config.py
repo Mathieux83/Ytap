@@ -1,5 +1,6 @@
 import os
 import sys
+from pathlib import Path
 
 from platformdirs import user_config_path
 
@@ -8,7 +9,19 @@ try:
 except ImportError:  # keyring is optional at runtime; the file fallback still works
     keyring = None
 
-CONFIG_DIR = user_config_path("ytap", appauthor=False)
+# YTAP_CONFIG_DIR relocates the config directory on every platform
+# (portable installs, separate profiles, tests). It is resolved once
+# at import: a fresh process (for example `python -m ytap`) picks up
+# the value from its environment. When the variable is unset or
+# empty, platformdirs picks the per-user config directory as before
+# (XDG on Linux, %LOCALAPPDATA% on Windows — where XDG_CONFIG_HOME
+# alone would be ignored).
+_config_override = os.environ.get("YTAP_CONFIG_DIR", "").strip()
+CONFIG_DIR = (
+    Path(_config_override).expanduser()
+    if _config_override
+    else user_config_path("ytap", appauthor=False)
+)
 API_KEY_FILE = CONFIG_DIR / "API_KEY"
 KEYRING_SERVICE = "ytap"
 KEYRING_USERNAME = "youtube-api-key"

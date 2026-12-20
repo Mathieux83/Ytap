@@ -52,6 +52,18 @@ print the installed version.
 error. Set `YTAP_PLAYER=mpv` or `YTAP_PLAYER=vlc` in the environment to
 force one player by default when no `--player` flag is given.
 
+Environment variables: `YTAP_API_KEY` supplies the YouTube API key
+directly (it takes precedence over saved credentials and is never
+copied into storage), `YTAP_VLC_PATH` points to a VLC executable in a
+non-standard location, and `YTAP_CONFIG_DIR` relocates Ytap's
+configuration directory — the folder holding the fallback `API_KEY`
+file — for example for a portable installation or separate profiles.
+`YTAP_CONFIG_DIR` is read at startup; when it is unset or empty, Ytap
+uses the per-user configuration directory located with `platformdirs`
+(the XDG configuration directory on Linux, `%LOCALAPPDATA%` on
+Windows). The system keyring location is not affected. See the
+[Introduction](/) page for API key storage details.
+
 Notes:
 
 - A search returns up to 20 results; `--query` plays the first one.
