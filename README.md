@@ -13,6 +13,20 @@ Features:
   between them.
 - Ctrl+C quits Ytap from anywhere: menus, prompts and playback.
 
+## Screenshots
+
+### Main menu
+
+![Ytap main menu](Docs/Screenshots/Menu.png)
+
+### Search results
+
+![Ytap search results](Docs/Screenshots/Result.png)
+
+### Now playing
+
+![Ytap player with progress bar](Docs/Screenshots/Now_Playing.png)
+
 ## Prerequisites
 
 ### Linux
