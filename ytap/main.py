@@ -17,6 +17,12 @@ from .utils import (
 
 
 def _configure():
+    print(
+        "Paste your YouTube Data API v3 key below. If you do not have one, you can create it at https://console.developers.google.com/apis/credentials."
+    )
+    print(
+        "The pasted key will not display on the screen for security reasons. Please ensure you copy it correctly."
+    )
     api_key = getpass("YouTube Data API v3 key: ")
     try:
         save_api_key(api_key)
