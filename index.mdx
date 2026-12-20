@@ -13,9 +13,13 @@ numbered menus.
 - Search YouTube videos and playlists from the terminal.
 - Silent, windowless playback: no player window ever opens, everything is
   displayed and controlled in the terminal (progress bar, pause, seek, volume).
-- Works with mpv (JSON IPC) or VLC (HTTP interface), with automatic fallback
-  between them.
-- Ctrl+C quits Ytap from anywhere: menus, prompts and playback.
+- Works with mpv (JSON IPC) or VLC (HTTP interface). In automatic
+  selection, Ytap tries VLC first on Windows and mpv first elsewhere,
+  falling back to the other player when the first is unavailable or
+  cannot be controlled; a forced player (`--player` or `YTAP_PLAYER`)
+  is never silently replaced.
+- Ctrl+C quits Ytap from anywhere — menus, prompts and playback — with
+  exit code 130.
 
 ## Install
 
@@ -34,9 +38,17 @@ pipx install ytap
 uv tool install ytap
 ```
 
+On Debian/Ubuntu, the repository's `install.sh` is an optional helper
+for the pipx route: it runs `apt-get update`, installs `pipx` and `mpv`
+with `sudo apt-get install -y pipx mpv`, runs `pipx ensurepath`, then
+`pipx install ytap` (the published PyPI release). It does not install
+VLC or `fzf`. Read the script before running it — it uses `sudo` — and
+use the manual prerequisites below on other systems.
+
 ### Prerequisites
 
-- Python 3.11 or newer (with pip).
+- Python 3.11–3.15 (with pip): the versions tested in CI on Linux and
+  Windows. Newer Python versions are not yet tested.
 - Either mpv or VLC, installed separately. On Linux, use your distribution's
   package manager (for example `sudo apt install python3 python3-pip mpv` on
   Debian/Ubuntu). On Windows, mpv's executable must be on `PATH`; VLC is
@@ -58,16 +70,47 @@ ytap configure
 ytap
 ```
 
-The key is stored in the operating system's user configuration directory
-(XDG configuration directory on Linux, the appropriate per-user configuration
-directory on Windows). Alternatively, set `YTAP_API_KEY` in the environment;
-this takes precedence over the saved key.
+`ytap configure` saves the key in the **system keyring** by default,
+through the `keyring` library, whenever a usable backend is available —
+Windows Credential Manager on Windows and Secret Service on Linux,
+depending on the backend selected (the library's macOS backend is the
+Keychain; Ytap itself supports Linux and Windows). `ytap configure`
+tells you where the key was saved.
+
+The plain-text file is only a fallback: if no usable keyring backend is
+available (for example a headless system or a locked keyring), Ytap
+stores the key in an `API_KEY` file in the operating system's per-user
+configuration directory (located with `platformdirs` — the XDG
+configuration directory on Linux, the per-user configuration directory
+on Windows). On Linux that file has owner-only permissions (`600`).
+
+Existing installations are migrated automatically: when Ytap next loads
+a saved key and finds the legacy plain-text file (with no `YTAP_API_KEY`
+set and no keyring key already present), it copies the key into the
+keyring and removes the legacy file only after reading back the same
+key from the keyring. The same read-back check applies when saving with
+`ytap configure`. If the check fails, the file is kept. An existing
+keyring key is never overwritten from the legacy file.
+
+Alternatively, set `YTAP_API_KEY` in the environment. It takes
+precedence over the keyring and the file, and it is never copied into
+either; while it is set, migration of the legacy file is skipped.
+
+Set `YTAP_CONFIG_DIR` to relocate Ytap's configuration directory — the
+folder holding the fallback `API_KEY` file — for example for a portable
+installation or separate profiles. It is read at startup; when it is
+unset or empty, Ytap uses the per-user configuration directory located
+with `platformdirs` (the XDG configuration directory on Linux,
+`%LOCALAPPDATA%` on Windows). The system keyring location is not
+affected.
 
 <Warning>
-  On Windows, the API key is stored in plain text in your user configuration
-  directory. There is no filesystem permission equivalent to `chmod 600` on
-  Windows, so treat the key like a password and do not share your Ytap
-  configuration directory.
+  Only the fallback is plain text — including on Windows, where there is
+  no filesystem permission equivalent to `chmod 600`. If Ytap fell back
+  to the file, treat the key like a password: protect your Ytap
+  configuration directory and never commit it to a repository. Keyring
+  protection depends on the selected backend and does not protect
+  against all software running under your account.
 </Warning>
 
 Once installed, `ytap` is available as a terminal command. If the command is

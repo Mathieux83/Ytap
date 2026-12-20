@@ -13,6 +13,8 @@ import threading
 import time
 import uuid
 import xml.etree.ElementTree
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import requests
 import yt_dlp
@@ -28,6 +30,11 @@ PLAYLIST_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 # page, and a runaway playlist must not page forever.
 PLAYLIST_MAX_TRACKS = 500
 
+# Hard page bound on top of the track cap: pagination also stops
+# on a repeated token or a page that makes no progress, so a
+# misbehaving API cannot consume quota forever.
+PLAYLIST_MAX_PAGES = 25
+
 # Players Ytap can drive silently from the terminal. Single source
 # of truth: argparse choices and _player_order both read this.
 SUPPORTED_PLAYERS = ("mpv", "vlc")
@@ -41,59 +48,300 @@ def _validate_video_id(video_id):
     return bool(video_id) and YOUTUBE_VIDEO_ID_RE.match(video_id) is not None
 
 
-def _api_get(url, params):
+class YtapApiError(Exception):
+    """A handled YouTube API failure with a sanitized, actionable message.
+
+    ``kind`` is one of ``missing_key``, ``invalid_key``, ``quota``,
+    ``rate_limited``, ``server``, ``network``, ``client`` or
+    ``malformed``. ``str(error)`` is safe to print: it is built from
+    the HTTP status and Google's structured reason only, never from
+    a raw exception string, request URL or API key.
+    """
+
+    def __init__(self, kind, message, status=None, reason=None):
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+        self.reason = reason
+
+
+# Google error reasons are short camelCase identifiers; anything
+# else is not trusted enough to echo back to the user.
+_GOOGLE_REASON_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,39}$")
+_URL_RE = re.compile(r"https?://\S+")
+_KEY_PARAM_RE = re.compile(r"key=\S+", re.IGNORECASE)
+
+# Longest delay a 429 Retry-After may impose between attempts.
+RETRY_AFTER_MAX_SECONDS = 30
+
+
+def _sanitize_google_message(message, api_key):
+    """Return a print-safe version of Google's error message, or ''."""
+    if not isinstance(message, str):
+        return ""
+    cleaned = _URL_RE.sub("", message)
+    cleaned = _KEY_PARAM_RE.sub("", cleaned)
+    if api_key:
+        cleaned = cleaned.replace(api_key, "")
+    cleaned = " ".join(cleaned.split())[:160].strip(" .")
+    return cleaned
+
+
+def _parse_google_error(payload):
+    """Extract (reason, message) from a Google error payload, safely."""
+    if not isinstance(payload, dict):
+        return None, None
+    detail = payload.get("error")
+    if not isinstance(detail, dict):
+        return None, None
+    reason = None
+    errors = detail.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        candidate = errors[0].get("reason")
+        if isinstance(candidate, str) and _GOOGLE_REASON_RE.match(candidate):
+            reason = candidate
+    message = detail.get("message")
+    return reason, message if isinstance(message, str) else None
+
+
+def _api_error(status, reason, google_message, api_key):
+    """Build the YtapApiError for an HTTP *status* and Google *reason*."""
+    if reason in ("keyInvalid", "keyExpired"):
+        kind = "invalid_key"
+        text = "YouTube API rejected the API key. Check the key with 'ytap configure'."
+    elif reason in ("quotaExceeded", "dailyLimitExceeded"):
+        kind = "quota"
+        text = (
+            "YouTube API quota exceeded. Wait for the quota to reset "
+            "or check your Google Cloud quota."
+        )
+    elif reason in ("rateLimitExceeded", "userRateLimitExceeded") or status == 429:
+        kind = "rate_limited"
+        text = "YouTube API rate limit reached. Wait a moment and try again."
+    elif reason in ("backendError", "internalError"):
+        kind = "server"
+        text = "YouTube API server error. Try again later."
+    elif reason:
+        # The API answered with a structured error we do not map:
+        # it is not a connection problem.
+        kind = "client"
+        text = "YouTube API returned an error. Try again later."
+    elif status is None:
+        kind = "network"
+        text = "Could not reach the YouTube API. Check your connection and try again."
+    elif status >= 500:
+        kind = "server"
+        text = "YouTube API server error. Try again later."
+    elif status == 400:
+        kind = "client"
+        text = "YouTube API request failed. Check your API key with 'ytap configure' and try again."
+    elif status == 200:
+        # A Google error object on a 200 response: the API answered,
+        # so this is never a connection problem.
+        kind = "client"
+        text = "YouTube API returned an error. Try again later."
+    else:
+        kind = "client"
+        text = "YouTube API request failed. Check the request and try again."
+    if status is not None and status != 200:
+        label = f"HTTP {status}, {reason}" if reason else f"HTTP {status}"
+        text = f"{text} ({label})"
+    cleaned = _sanitize_google_message(google_message, api_key)
+    if cleaned:
+        text = f"{text} Google says: {cleaned}."
+    return YtapApiError(kind, text, status=status, reason=reason)
+
+
+def _error_from_exception(error, api_key):
+    """Sanitized YtapApiError for a requests exception (never str(error))."""
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int):
+        status = None
+    reason = message = None
+    if response is not None:
+        try:
+            reason, message = _parse_google_error(response.json())
+        except (ValueError, TypeError, AttributeError):
+            reason = message = None
+    return _api_error(status, reason, message, api_key)
+
+
+def _retry_after_seconds(error, attempt):
+    """Delay before the next attempt: bounded Retry-After, else 1s/2s.
+
+    Retry-After may be a delay in seconds or an HTTP date; either
+    form is clamped to RETRY_AFTER_MAX_SECONDS so a hostile or
+    broken header cannot stall Ytap. Anything unparsable falls
+    back to the usual 1s then 2s backoff.
+    """
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    raw = None
+    if headers is not None:
+        try:
+            raw = headers.get("Retry-After") or headers.get("retry-after")
+        except AttributeError:
+            raw = None
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if raw.isdigit():
+            return min(int(raw), RETRY_AFTER_MAX_SECONDS)
+        try:
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            when = None
+        if when is not None:
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            delay = (when - datetime.now(UTC)).total_seconds()
+            return max(0.0, min(delay, float(RETRY_AFTER_MAX_SECONDS)))
+    return 1 + attempt
+
+
+def _api_get(url, params, api_key=None):
     """GET *url* with up to 3 attempts; return (response, error).
 
-    Only failures that can plausibly succeed on a second try are
-    retried: network errors (no HTTP status) and server errors
-    (5xx), with 1s then 2s backoff. Client errors (4xx) fail fast.
-    On success returns (response, None); after the final attempt
-    returns (None, last_error) so the caller can report it.
+    The API key travels in the ``x-goog-api-key`` header, never in
+    the query string. Failures that can plausibly succeed on a
+    second try are retried: network errors (no HTTP status),
+    server errors (5xx) with 1s then 2s backoff, and 429 honoring
+    a bounded Retry-After. Other client errors fail fast. On
+    success returns (response, None); otherwise returns
+    (None, YtapApiError) with a sanitized message.
     """
+    headers = {"x-goog-api-key": api_key} if api_key else {}
     last_error = None
     for attempt in range(3):
         try:
-            response = requests.get(url, params=params, timeout=15)
+            response = requests.get(url, params=params, headers=headers, timeout=15)
             response.raise_for_status()
             return response, None
         except requests.exceptions.RequestException as error:
-            last_error = error
-            status = getattr(error.response, "status_code", None)
-            retryable = status is None or status >= 500
+            last_error = _error_from_exception(error, api_key)
+            status = last_error.status
+            retryable = status is None or status >= 500 or status == 429
             if retryable and attempt < 2:
-                time.sleep(1 + attempt)
+                # Retry-After is honored for 429 only; network and
+                # 5xx retries keep the established 1s/2s backoff.
+                delay = _retry_after_seconds(error, attempt) if status == 429 else 1 + attempt
+                time.sleep(delay)
                 continue
             break
     return None, last_error
 
 
+def _missing_key_error():
+    return YtapApiError(
+        "missing_key",
+        "No YouTube API key configured. Run 'ytap configure' first.",
+    )
+
+
+def _malformed_error(detail="unexpected response"):
+    return YtapApiError(
+        "malformed",
+        f"YouTube API returned an {detail}. Try again later.",
+    )
+
+
+def _json_payload(response, api_key):
+    """Return the response JSON dict, or raise a clean YtapApiError.
+
+    Invalid JSON, a non-dict payload, or a Google error object on a
+    200 response all become typed API errors instead of tracebacks.
+    """
+    try:
+        payload = response.json()
+    except (ValueError, TypeError, AttributeError):
+        raise _malformed_error() from None
+    if not isinstance(payload, dict):
+        raise _malformed_error()
+    if isinstance(payload.get("error"), dict):
+        reason, message = _parse_google_error(payload)
+        raise _api_error(200, reason, message, api_key)
+    return payload
+
+
+def _payload_items(payload):
+    """Return the payload's items list, or raise a malformed error."""
+    items = payload.get("items", [])
+    if not isinstance(items, list):
+        raise _malformed_error()
+    return items
+
+
+def _clean_title(snippet):
+    """Unescaped snippet title, or None when missing/not a string."""
+    if not isinstance(snippet, dict):
+        return None
+    title = snippet.get("title")
+    if not isinstance(title, str):
+        return None
+    return html.unescape(title)
+
+
+def _search_results(items, id_key):
+    """(id, title) pairs from search items; malformed items skipped."""
+    results = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        identifier = item.get("id")
+        if not isinstance(identifier, dict):
+            continue
+        value = identifier.get(id_key)
+        title = _clean_title(item.get("snippet"))
+        if isinstance(value, str) and value and title is not None:
+            results.append((value, title))
+    return results
+
+
+def _playlist_videos(items):
+    """(video_id, title) pairs from playlist items; bad items skipped."""
+    videos = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        snippet = item.get("snippet")
+        title = _clean_title(snippet)
+        if title is None:
+            continue
+        resource = snippet.get("resourceId")
+        if not isinstance(resource, dict):
+            continue
+        video_id = resource.get("videoId")
+        if isinstance(video_id, str) and video_id:
+            videos.append((video_id, title))
+    return videos
+
+
 def search_youtube(query, search_type="video", event_type=None):
+    """Search YouTube; return [(id, title)] or raise YtapApiError.
+
+    An empty list means the API answered successfully with no
+    results; every API failure (missing/invalid key, quota, rate
+    limit, server, network, malformed payload) raises YtapApiError
+    with a sanitized message instead of looking like "no results".
+    """
     api_key = load_api_key()
     if not api_key:
-        print("No YouTube API key configured. Run 'ytap configure' first.")
-        return []
+        raise _missing_key_error()
 
     params = {
         "part": "snippet",
         "q": query,
-        "key": api_key,
         "maxResults": 20,
         "type": search_type,
     }
     if event_type:
         params["eventType"] = event_type
 
-    response, error = _api_get(SEARCH_URL, params)
+    response, error = _api_get(SEARCH_URL, params, api_key)
     if response is None:
-        print(f"Error connecting to YouTube API: {error}")
-        return []
-    items = response.json().get("items", [])
+        raise error
+    items = _payload_items(_json_payload(response, api_key))
     id_key = "playlistId" if search_type == "playlist" else f"{search_type}Id"
-    return [
-        (item["id"][id_key], html.unescape(item["snippet"]["title"]))
-        for item in items
-        if id_key in item.get("id", {})
-    ]
+    return _search_results(items, id_key)
 
 
 def _read_line(prompt):
@@ -224,7 +472,35 @@ def select_option(options, prompt):
     return None
 
 
+class _SilentYtDlpLogger:
+    """yt-dlp logger that prints nothing.
+
+    yt-dlp reports extraction errors itself even with quiet=True;
+    routing them through this logger keeps Ytap's single failure
+    message the only one the user sees.
+    """
+
+    def debug(self, message):
+        pass
+
+    def info(self, message):
+        pass
+
+    def warning(self, message):
+        pass
+
+    def error(self, message):
+        pass
+
+
 def get_video_url(video_id):
+    """Resolve *video_id* to a direct audio URL; "" on failure.
+
+    Network work is bounded (explicit socket timeout, bounded
+    retries) and every failure prints exactly one Ytap message
+    here, so callers must not print a second one for an empty
+    return value.
+    """
     if not _validate_video_id(video_id):
         print(f"Invalid YouTube video ID: {video_id!r}")
         return ""
@@ -234,14 +510,27 @@ def get_video_url(video_id):
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        "socket_timeout": 15,
+        "retries": 3,
+        "fragment_retries": 3,
+        "logger": _SilentYtDlpLogger(),
     }
     try:
         with yt_dlp.YoutubeDL(options) as downloader:
             info = downloader.extract_info(video_url, download=False)
-        return info.get("url", "") if info else ""
-    except yt_dlp.utils.DownloadError as error:
-        print(f"Failed to retrieve audio URL for {video_id}: {error}")
+    except yt_dlp.utils.YoutubeDLError as error:
+        detail = str(error).strip().splitlines()[0] if str(error).strip() else ""
+        detail = detail.removeprefix("ERROR:").strip()
+        # yt-dlp messages can embed stream URLs; never echo them.
+        detail = _URL_RE.sub("", detail)
+        detail = " ".join(detail.split())[:160].strip(" .")
+        suffix = f": {detail}" if detail else ""
+        print(f"Failed to retrieve audio URL for {video_id}{suffix}")
         return ""
+    url = info.get("url", "") if info else ""
+    if not url:
+        print(f"Failed to retrieve audio URL for {video_id}: no audio stream found.")
+    return url
 
 
 def _console_mpv_next_to(mpv_path):
@@ -615,26 +904,27 @@ def _stop_process(process, driver=None):
 
 def _drive_playback(process, driver, player_name):
     """Run the UI loop for a started player; True on clean playback."""
+    if driver is None:
+        # No control channel: never claim controlled playback.
+        # Stop the player and report failure so the caller can
+        # fall back to another player.
+        print(f"{player_name} playback control could not be established.")
+        _stop_process(process)
+        return False
     read_key, close_keys = _make_key_reader()
     try:
-        if driver is None:
-            # Control channel unavailable: playback still works,
-            # Ctrl+C stops it.
-            process.wait()
-        else:
-            _run_playback_ui(driver, read_key=read_key)
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                _stop_process(process, driver)
+        _run_playback_ui(driver, read_key=read_key)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _stop_process(process, driver)
     except KeyboardInterrupt:
         # Ctrl+C quits Ytap entirely (q is the back-to-menu key):
         # stop the player, then let main() handle the exit.
         _stop_process(process, driver)
         raise
     finally:
-        if driver is not None:
-            driver.close()
+        driver.close()
         if close_keys is not None:
             close_keys()
     if process.returncode not in (0, None):
@@ -1041,7 +1331,7 @@ def play_audio_with_mpv(video_id, title, loop=False, video_url=None):
     if video_url is None:
         video_url = get_video_url(video_id)
     if not video_url:
-        print(f"Failed to get an audio URL for {video_id} ({title}).")
+        # get_video_url already reported the failure (one message).
         return False
 
     for mpv_path in candidates:
@@ -1062,6 +1352,9 @@ def play_audio_with_mpv(video_id, title, loop=False, video_url=None):
         try:
             try:
                 driver = _MpvDriver.connect(ipc_path, process)
+            except KeyboardInterrupt:
+                _stop_process(process)
+                raise
             except OSError:
                 # This mpv binary never answered IPC (some bundled
                 # builds do not): stop it and try the next candidate.
@@ -1245,7 +1538,7 @@ def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
     if video_url is None:
         video_url = get_video_url(video_id)
     if not video_url:
-        print(f"Failed to get an audio URL for {video_id} ({title}).")
+        # get_video_url already reported the failure (one message).
         return False
 
     http_port = _free_tcp_port()
@@ -1265,8 +1558,17 @@ def play_audio_with_vlc(video_id, title, loop=False, video_url=None):
 
     try:
         driver = _VlcDriver(process, http_port, http_password)
+    except KeyboardInterrupt:
+        _stop_process(process)
+        raise
     except OSError:
-        driver = None
+        # VLC started but its HTTP control channel never answered:
+        # stop it and report failure so play_audio can fall back to
+        # mpv in automatic mode. Playing on without a driver would
+        # silently drop the terminal controls.
+        print("VLC playback control could not be established.")
+        _stop_process(process)
+        return False
     return _drive_playback(process, driver, "VLC")
 
 
@@ -1321,7 +1623,7 @@ def play_audio(video_id, title, loop=False, player=None):
         return False
     video_url = get_video_url(video_id)
     if not video_url:
-        print(f"Failed to get an audio URL for {video_id} ({title}).")
+        # get_video_url already reported the failure (one message).
         return False
     for _name, play in players:
         if play(video_id, title, loop=loop, video_url=video_url):
@@ -1329,48 +1631,96 @@ def play_audio(video_id, title, loop=False, player=None):
     return False
 
 
-def play_playlist(playlist_id, loop=False, confirm=True, player=None):
-    api_key = load_api_key()
-    if not api_key:
-        print("No YouTube API key configured. Run 'ytap configure' first.")
-        return
+def _fetch_playlist_items(playlist_id, api_key):
+    """Fetch playlist items page by page; return (items, partial, truncated).
 
+    Raises YtapApiError when no item could be fetched because of an
+    API failure. ``partial`` is True when fetching stopped early
+    (later page failed, repeated token, empty page, page limit) but
+    some items were recovered. ``truncated`` is True when the
+    playlist has more tracks than PLAYLIST_MAX_TRACKS.
+    """
     params = {
         "part": "snippet",
         "playlistId": playlist_id,
-        "key": api_key,
         "maxResults": 50,
     }
     items = []
+    seen_tokens = set()
+    pages = 0
     while True:
-        response, error = _api_get(PLAYLIST_URL, params)
+        pages += 1
+        response, error = _api_get(PLAYLIST_URL, params, api_key)
         if response is None:
             if not items:
-                print(f"Error fetching playlist: {error}")
-                return
+                raise error
             # A later page failed after retries: report it, but
             # still play the tracks already fetched.
             print(f"Error fetching the rest of the playlist: {error}")
-            break
-        payload = response.json()
-        items.extend(payload.get("items", []))
+            return items, True, False
+        try:
+            payload = _json_payload(response, api_key)
+            page_items = _payload_items(payload)
+        except YtapApiError as payload_error:
+            if not items:
+                raise
+            print(f"Error fetching the rest of the playlist: {payload_error}")
+            return items, True, False
+        before = len(items)
+        items.extend(page_items)
         page_token = payload.get("nextPageToken")
-        if not page_token or len(items) >= PLAYLIST_MAX_TRACKS:
-            break
+        if not isinstance(page_token, str) or not page_token:
+            page_token = None
+        if len(items) >= PLAYLIST_MAX_TRACKS:
+            truncated = page_token is not None or len(items) > PLAYLIST_MAX_TRACKS
+            return items, False, truncated
+        if page_token is None:
+            return items, False, False
+        anomaly = None
+        if page_token in seen_tokens:
+            anomaly = "repeated page token"
+        elif len(items) == before:
+            anomaly = "empty page"
+        elif pages >= PLAYLIST_MAX_PAGES:
+            anomaly = f"page limit of {PLAYLIST_MAX_PAGES}"
+        if anomaly is not None:
+            print(
+                "Warning: YouTube API pagination stopped early "
+                f"({anomaly}); playing the tracks fetched so far."
+            )
+            return items, True, False
+        seen_tokens.add(page_token)
         params["pageToken"] = page_token
-    items = items[:PLAYLIST_MAX_TRACKS]
 
-    videos = [
-        (
-            item["snippet"]["resourceId"]["videoId"],
-            html.unescape(item["snippet"]["title"]),
+
+def play_playlist(playlist_id, loop=False, confirm=True, player=None):
+    """Fetch and play a playlist; return True on a clean outcome.
+
+    Raises YtapApiError when no track could be fetched because of
+    an API failure (missing/invalid key, quota, malformed first
+    page...). Returns False when tracks played but fetching was
+    partial (later page failed, pagination anomaly). Returns True
+    when the playlist played fully, was empty, was truncated at
+    the documented 500-track cap, or the user declined/timed out.
+    """
+    api_key = load_api_key()
+    if not api_key:
+        raise _missing_key_error()
+
+    items, partial, truncated = _fetch_playlist_items(playlist_id, api_key)
+    items = items[:PLAYLIST_MAX_TRACKS]
+    if truncated:
+        print(
+            f"Warning: this playlist has more than {PLAYLIST_MAX_TRACKS} tracks; "
+            f"only the first {PLAYLIST_MAX_TRACKS} will play."
         )
-        for item in items
-        if item.get("snippet", {}).get("resourceId", {}).get("videoId")
-    ]
+
+    videos = _playlist_videos(items)
     if not videos:
+        if partial:
+            raise _malformed_error("response whose pagination did not progress")
         print("No videos found in the playlist.")
-        return
+        return True
 
     print(f"Playlist: {playlist_id}")
     print("Videos in the playlist:")
@@ -1383,16 +1733,25 @@ def play_playlist(playlist_id, loop=False, confirm=True, player=None):
                 timeout=PROMPT_TIMEOUT_SECONDS,
             )
         except InputTimeout:
-            return
+            return True
         if answer.strip().lower() != "y":
-            return
+            return True
 
     while True:
+        pass_played = False
         for video_id, title in videos:
             print(f"Now Playing: {title}")
-            play_audio(video_id, title, loop=False, player=player)
+            # play_audio reports a handled failure as False; any
+            # other result means the track played.
+            if play_audio(video_id, title, loop=False, player=player) is not False:
+                pass_played = True
+        if not pass_played:
+            # Every track failed: report it instead of looping a
+            # playlist that cannot play at all.
+            return False
         if not loop:
             break
+    return not partial
 
 
 def show_menu():

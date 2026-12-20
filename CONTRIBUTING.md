@@ -51,7 +51,7 @@ version equals the `version` in `pyproject.toml`. The Release workflow
 (`.github/workflows/release.yml`) then:
 
 1. Runs the full test suite through the reusable Tests workflow
-   (lint plus the Ubuntu/Windows × Python 3.11–3.13 matrix).
+   (lint plus the Ubuntu/Windows × Python 3.11–3.15 matrix).
 2. Checks that the tag matches the package version.
 3. Builds the wheel and sdist and publishes them to PyPI with
    [Trusted Publishing](https://docs.pypi.org/trusted-publishers/)
