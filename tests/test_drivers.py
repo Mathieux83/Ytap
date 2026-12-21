@@ -82,7 +82,7 @@ class PlaybackOptionsTests(unittest.TestCase):
     def test_options_are_immutable(self):
         options = PlaybackOptions(loop=True, player="vlc")
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            options.loop = False
+            setattr(options, "loop", False)
 
 
 class PlayerDriverProtocolTests(unittest.TestCase):

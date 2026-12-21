@@ -39,13 +39,13 @@ class TrackContractTests(unittest.TestCase):
         self.assertEqual(track, Track("dQw4w9WgXcQ", "A song"))
         self.assertNotEqual(track, Track("dQw4w9WgXcQ", "Another"))
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            track.title = "Changed"
+            setattr(track, "title", "Changed")
 
     def test_playlist_ref_is_immutable_and_compares_by_value(self):
         ref = PlaylistRef(playlist_id="PL123", title="Mix")
         self.assertEqual(ref, PlaylistRef("PL123", "Mix"))
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            ref.playlist_id = "PL999"
+            setattr(ref, "playlist_id", "PL999")
 
 
 class SearchContractTests(unittest.TestCase):

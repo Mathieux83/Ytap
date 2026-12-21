@@ -55,7 +55,7 @@ class KeyContractTests(unittest.TestCase):
         import dataclasses
 
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            Key.UP.char = "x"  # type: ignore[misc]
+            setattr(Key.UP, "char", "x")
 
 
 class KeyNormalizationTests(unittest.TestCase):
