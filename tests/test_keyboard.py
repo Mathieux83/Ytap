@@ -55,7 +55,7 @@ class KeyContractTests(unittest.TestCase):
         import dataclasses
 
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            setattr(Key.UP, "char", "x")
+            setattr(Key.UP, "char", "x")  # noqa: B010 -- deliberate: ty rejects direct assignment to a frozen dataclass
 
 
 class KeyNormalizationTests(unittest.TestCase):
@@ -121,6 +121,8 @@ class MsvcrtAdapterTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform != "win32", "POSIX adapter")
 class PosixAdapterTests(unittest.TestCase):
     def _reader(self):
+        if sys.platform == "win32":
+            raise unittest.SkipTest("POSIX adapter")
         import pty
         import termios
 
