@@ -1,5 +1,6 @@
 import os
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -646,7 +647,11 @@ class UtilsTests(unittest.TestCase):
         player_action = next(
             action for action in _build_parser()._actions if action.dest == "player"
         )
-        self.assertEqual(tuple(player_action.choices), utils.SUPPORTED_PLAYERS)
+        choices = player_action.choices
+        self.assertIsNotNone(choices)
+        # assert narrows for ty; assertIsNotNone keeps the failure message.
+        assert choices is not None
+        self.assertEqual(tuple(choices), utils.SUPPORTED_PLAYERS)
         registry = utils._player_registry()
         self.assertEqual(set(registry), set(utils.SUPPORTED_PLAYERS))
         for name in utils.SUPPORTED_PLAYERS:
@@ -1546,7 +1551,7 @@ class YtDlpBoundsTests(unittest.TestCase):
     @patch("ytap.catalogue.yt_dlp.YoutubeDL")
     def test_download_error_reports_one_clean_message(self, youtube_dl):
         downloader = youtube_dl.return_value.__enter__.return_value
-        downloader.extract_info.side_effect = catalogue.yt_dlp.utils.DownloadError(
+        downloader.extract_info.side_effect = catalogue.yt_dlp.utils.YoutubeDLError(
             "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"
         )
         output = StringIO()
@@ -1571,7 +1576,7 @@ class YtDlpBoundsTests(unittest.TestCase):
     @patch("ytap.playback.get_vlc_path", return_value="/usr/bin/vlc")
     def test_play_audio_reports_resolution_failure_once(self, _vlc, _mpv, youtube_dl):
         downloader = youtube_dl.return_value.__enter__.return_value
-        downloader.extract_info.side_effect = catalogue.yt_dlp.utils.DownloadError(
+        downloader.extract_info.side_effect = catalogue.yt_dlp.utils.YoutubeDLError(
             "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"
         )
         output = StringIO()
