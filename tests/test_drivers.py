@@ -82,7 +82,7 @@ class PlaybackOptionsTests(unittest.TestCase):
     def test_options_are_immutable(self):
         options = PlaybackOptions(loop=True, player="vlc")
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            setattr(options, "loop", False)
+            setattr(options, "loop", False)  # noqa: B010 -- deliberate: ty rejects direct assignment to a frozen dataclass
 
 
 class PlayerDriverProtocolTests(unittest.TestCase):
@@ -170,7 +170,7 @@ class Win32Tests(unittest.TestCase):
     def test_overlapped_structure_is_defined_once(self):
         overlapped = win32.overlapped_type()
         self.assertIs(overlapped, win32.overlapped_type())
-        field_names = [name for name, _ in overlapped._fields_]
+        field_names = [field[0] for field in overlapped._fields_]
         self.assertEqual(
             field_names,
             ["Internal", "InternalHigh", "Offset", "OffsetHigh", "hEvent"],
