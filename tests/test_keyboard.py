@@ -121,6 +121,7 @@ class MsvcrtAdapterTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform != "win32", "POSIX adapter")
 class PosixAdapterTests(unittest.TestCase):
     def _reader(self):
+        # ty narrowing: skipUnless does not narrow sys.platform for the pty/termios imports below.
         if sys.platform == "win32":
             raise unittest.SkipTest("POSIX adapter")
         import pty

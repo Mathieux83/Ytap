@@ -648,6 +648,8 @@ class UtilsTests(unittest.TestCase):
             action for action in _build_parser()._actions if action.dest == "player"
         )
         choices = player_action.choices
+        self.assertIsNotNone(choices)
+        # assert narrows for ty; assertIsNotNone keeps the failure message.
         assert choices is not None
         self.assertEqual(tuple(choices), utils.SUPPORTED_PLAYERS)
         registry = utils._player_registry()
